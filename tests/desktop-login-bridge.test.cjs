@@ -11,6 +11,7 @@ function startBridge(t) {
   const timers = new Set();
   let socket;
   const requests = [];
+  const events = [];
   const location = { protocol: 'http:', host: '127.0.0.1:8888', origin: 'http://127.0.0.1:8888', search: '' };
   class WebSocket {
     static OPEN = 1;
@@ -19,12 +20,13 @@ function startBridge(t) {
   }
   const ctx = vm.createContext({
     console: { error() {} }, location, URL, URLSearchParams, WebSocket, Symbol, Date,
-    MessageEvent, Headers, Request, Response, Blob, FormData, AbortController, TextEncoder, TextDecoder, ReadableStream, WritableStream,
+    MessageEvent: class { constructor(type, init) { this.type = type; this.data = init.data; } },
+    Headers, Request, Response, Blob, FormData, AbortController, TextEncoder, TextDecoder, ReadableStream, WritableStream,
     performance, screen: {}, document: { documentElement: { dataset: {} } },
     localStorage: { getItem() { return null; } },
     MutationObserver: class { observe() {} },
     addEventListener(type, cb) { callbacks.set(type, cb); },
-    dispatchEvent() {},
+    dispatchEvent(event) { events.push(event.data); },
     setTimeout(cb, ms) {
       const timer = setTimeout(() => { timers.delete(timer); cb(); }, ms);
       timers.add(timer);
@@ -82,7 +84,8 @@ function startBridge(t) {
   };
   function deliver(msg) { socket.onmessage({ data: JSON.stringify(msg) }); }
   return {
-    account, deliver,
+    account, deliver, events,
+    call(expression) { return vm.runInContext(`Promise.resolve(${expression})`, ctx); },
     async take(method) {
       for (let i = 0; i < 100; i++) {
         const index = requests.findIndex((req) => req.method === method);
@@ -93,6 +96,46 @@ function startBridge(t) {
     },
   };
 }
+
+test('the desktop account-info service reads genuine account identity without requesting a token', async (t) => {
+  const { call, take, deliver } = startBridge(t);
+  const info = call('renderer.services.accountInfo.readAccountInfo()');
+  const [account, status] = await Promise.all([take('account/read'), take('getAuthStatus')]);
+  assert.deepEqual(status.params, { includeToken: false, refreshToken: false });
+  deliver({ id: account.id, result: {
+    account: { type: 'chatgpt', email: 'test@example.invalid', planType: 'plus' },
+    userId: 'test-user', workspaceRouting: { chatgptAccountId: 'test-workspace' },
+  } });
+  deliver({ id: status.id, result: { authMethod: 'chatgpt', requiresOpenaiAuth: true } });
+  assert.deepEqual(JSON.parse(JSON.stringify(await info)), {
+    status: 'ready',
+    data: {
+      accountId: 'test-workspace', userId: 'test-user', email: 'test@example.invalid',
+      plan: 'plus', authMethod: 'chatgpt', hasChatGptToken: true,
+    },
+  });
+});
+
+test('an account read failure reaches the renderer without masquerading as logout', async (t) => {
+  const { call, take, deliver } = startBridge(t);
+  const account = call('account.getAccount()');
+  const failure = assert.rejects(account, /temporarily unavailable/);
+  const request = await take('account/read');
+  deliver({ id: request.id, error: { code: -32000, message: 'Account temporarily unavailable' } });
+  await failure;
+});
+
+test('desktop navigation actions emit router events for local pages', async (t) => {
+  const { call, events } = startBridge(t);
+  const navigationEvents = () => events.filter(event => event.type === 'navigate-to-route');
+  await call('renderer.services.desktopApplication.showSettings({section:"personalization"})');
+  await call('renderer.services.desktopApplication.openInMainWindow({path:"/local/test-thread"})');
+  await call('renderer.services.desktopApplication.openInMainWindow({path:"//example.invalid/"})');
+  await call('electronBridge.sendMessageFromView({type:"show-settings"})');
+  assert.deepEqual(navigationEvents().map(event => event.path), [
+    '/settings/personalization', '/local/test-thread', '/settings',
+  ]);
+});
 
 test('browser sign-in exposes a pipelined RPC session and matches the completion ID', async (t) => {
   const { account, take, deliver } = startBridge(t);

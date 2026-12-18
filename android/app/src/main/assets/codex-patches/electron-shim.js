@@ -76,6 +76,19 @@
     }
   }
 
+  function navigateInMainWindow(path) {
+    if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || path.includes('\\')) return;
+    const destination = new URL(path, location.origin);
+    if (destination.origin !== location.origin) return;
+    emitToView({ type: 'navigate-to-route', path: destination.pathname + destination.search + destination.hash });
+  }
+
+  function showSettings(section) {
+    const path = typeof section === 'string' && /^[a-z0-9-]+$/.test(section)
+      ? `/settings/${section}` : '/settings';
+    navigateInMainWindow(path);
+  }
+
   // ---- Local WebSocket connection to native codex app-server ----
   let ws = null;
   let wsOpen = false;
@@ -433,8 +446,8 @@
     }
 
     class DesktopApplicationService extends RpcTarget {
-      openInMainWindow() {}
-      showSettings() {}
+      openInMainWindow({ path } = {}) { navigateInMainWindow(path); }
+      showSettings({ section } = {}) { showSettings(section); }
       setMenuBarEnabled() {}
       openBrowserInMainWindow(opts) {
         const url = opts && (opts.url || opts.href);
@@ -650,20 +663,47 @@
       [Symbol.dispose]() { this.cancel(); }
     }
 
+    function readAccount() {
+      return requestJsonRpc('account/read', { refreshToken: false });
+    }
+
+    function readAuthStatus() {
+      return requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false });
+    }
+
+    class AccountInfoService extends RpcTarget {
+      async readAccountInfo() {
+        // The desktop renderer needs identity metadata, not the bearer token.
+        // The app-server returns the user and workspace IDs in the same snapshot.
+        const [snapshot, status] = await Promise.all([readAccount(), readAuthStatus()]);
+        const authMethod = status.authMethod ?? null;
+        const account = snapshot.account;
+        const hasChatGptToken = account?.type === 'chatgpt'
+          && (authMethod === 'chatgpt' || authMethod === 'chatgptAuthTokens');
+        return {
+          status: 'ready',
+          data: {
+            accountId: hasChatGptToken ? (snapshot.workspaceRouting?.chatgptAccountId ?? null) : null,
+            userId: hasChatGptToken ? (snapshot.userId ?? null) : null,
+            email: hasChatGptToken ? (account.email ?? null) : null,
+            plan: hasChatGptToken ? (account.planType ?? null) : null,
+            authMethod,
+            hasChatGptToken,
+          },
+        };
+      }
+    }
+
     class AccountClient extends RpcTarget {
       constructor(hostId) {
         super();
         this._hostId = hostId || 'local';
       }
       async getAccount() {
-        try { return await requestJsonRpc('account/read', { refreshToken: false }); }
-        catch { return { account: null, requiresOpenaiAuth: true }; }
+        return await readAccount();
       }
       async getAuthMethod() {
-        try {
-          const r = await requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false });
-          return r && r.authMethod ? r.authMethod : null;
-        } catch { return null; }
+        return (await readAuthStatus()).authMethod ?? null;
       }
       async loginWithApiKey(apiKey) {
         const key = typeof apiKey === 'string' ? apiKey : (apiKey && apiKey.apiKey);
@@ -693,14 +733,12 @@
           listener: ({ params }) => notify({ authMethod: params.authMode ?? null }),
         };
         managerNotifListeners.add(entry);
-        requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false })
+        readAuthStatus()
           .then((r) => {
             if (managerNotifListeners.has(entry)) {
               return notify({ authMethod: r?.authMethod ?? null, requiresOpenaiAuth: r?.requiresOpenaiAuth ?? true });
             }
-          }, () => {
-            if (managerNotifListeners.has(entry)) return notify({ authMethod: null, requiresOpenaiAuth: true });
-          });
+          }, () => {});
         return new DisposableHandle(() => managerNotifListeners.delete(entry));
       }
       async readConfigValues(params) {
@@ -798,6 +836,7 @@
           openIn: new OpenInService(),
           appServer: new AppServerService(),
           appServerManagers: new AppServerManagersService(),
+          accountInfo: new AccountInfoService(),
           workspaceFiles: new WorkspaceFilesService(),
           projectlessThreads: new ProjectlessThreadsService(),
           applicationState: new ApplicationStateService(),
@@ -870,6 +909,14 @@
       case 'view-focused':
       case 'renderer-ready': {
         if (backendReady) broadcastConnected();
+        return;
+      }
+      case 'open-in-main-window': {
+        navigateInMainWindow(msg.path);
+        return;
+      }
+      case 'show-settings': {
+        showSettings(msg.section);
         return;
       }
       case 'open-in-browser':
