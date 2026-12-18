@@ -141,7 +141,7 @@
     };
   }
 
-  // ---- Persisted Atom Store (localStorage-backed) ----
+  // ---- Persisted Atom & Global State Store (localStorage-backed) ----
   const ATOM_PREFIX = 'codex_atom_v1:';
   function getAtom(key) {
     try {
@@ -153,21 +153,25 @@
     try { localStorage.setItem(ATOM_PREFIX + key, JSON.stringify(val)); } catch {}
   }
 
-  // ---- Proxy CORS-free fetch requests from renderer ----
+  // ---- Proxy CORS-free fetch helper ----
+  async function proxyHttpRequest(opts) {
+    const resp = await fetch('/api/proxy-fetch?token=' + encodeURIComponent(TOKEN), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Codex-Token': TOKEN },
+      body: JSON.stringify({
+        url: opts.url,
+        method: opts.method || 'GET',
+        headers: opts.headers || {},
+        body: typeof opts.body === 'string' ? opts.body : (opts.body ? JSON.stringify(opts.body) : undefined),
+      }),
+    });
+    return await resp.json();
+  }
+
   async function handleRendererFetch(msg) {
     const requestId = msg.requestId;
     try {
-      const resp = await fetch('/api/proxy-fetch?token=' + encodeURIComponent(TOKEN), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Codex-Token': TOKEN },
-        body: JSON.stringify({
-          url: msg.url,
-          method: msg.method || 'GET',
-          headers: msg.headers || {},
-          body: typeof msg.body === 'string' ? msg.body : (msg.body ? JSON.stringify(msg.body) : undefined),
-        }),
-      });
-      const data = await resp.json();
+      const data = await proxyHttpRequest(msg);
       if (data.ok || (data.status >= 200 && data.status < 400)) {
         emitToView({
           type: 'fetch-response',
@@ -197,6 +201,230 @@
         error: String(e),
       });
     }
+  }
+
+  // ---- Cap'n Web AppHost RPC Server (unblocks official initializeApp / host_services) ----
+  function createAppHostRpcTarget() {
+    const Capn = window.__CodexCapnWeb;
+    if (!Capn || !Capn.RpcTarget) return null;
+    const { RpcTarget } = Capn;
+
+    class TelemetryService extends RpcTarget {
+      log() {}
+      flush() {}
+    }
+    class StartupService extends RpcTarget {
+      whenReady() { return null; }
+      getInitialSidebarBootstrap() { return null; }
+    }
+    class ExecutionHostsService extends RpcTarget {
+      getDefaultHost() {
+        return { id: 'local', kind: 'local', display_name: 'Android' };
+      }
+      listHosts() {
+        return [{ id: 'local', kind: 'local', display_name: 'Android' }];
+      }
+    }
+    class AppInfoService extends RpcTarget {
+      get() {
+        return {
+          appVersion: CODEX_VERSION,
+          buildNumber: '1',
+          buildFlavor: 'prod',
+          platform: 'linux',
+          arch: 'arm64',
+          isPackaged: true,
+        };
+      }
+    }
+    class HttpFetchService extends RpcTarget {
+      async fetch(requestId, opts) {
+        try {
+          const data = await proxyHttpRequest(opts || {});
+          const status = Number(data.status) || 200;
+          const headers = new Headers(data.headers || {});
+          const bodyStr = typeof data.body === 'string' ? data.body : '';
+          if (status >= 200 && status < 400) {
+            return {
+              response: new Response(bodyStr, { status, headers }),
+            };
+          }
+          return {
+            error: data.error || ('HTTP ' + status),
+            status,
+            responseStatus: status,
+            errorKind: 'http',
+            requestIds: {},
+          };
+        } catch (e) {
+          return {
+            error: String(e),
+            status: 0,
+            errorKind: 'network',
+            requestIds: {},
+          };
+        }
+      }
+      async cancel() {}
+    }
+    class DesktopWindowService extends RpcTarget {
+      openLink(opts) {
+        const url = opts && (opts.url || opts.href);
+        if (url && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
+          window.CodexAndroid.openExternalUrl(url);
+        }
+      }
+      showDiff() {}
+      openConfig() {}
+      setTitle() {}
+      focus() {}
+      minimize() {}
+      maximize() {}
+      close() {}
+    }
+    class DesktopApplicationService extends RpcTarget {
+      openInMainWindow() {}
+      showSettings() {}
+      openBrowserInMainWindow(opts) {
+        const url = opts && (opts.url || opts.href);
+        if (url && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
+          window.CodexAndroid.openExternalUrl(url);
+        }
+      }
+    }
+    class OpenInService extends RpcTarget {
+      open(opts) {
+        const url = typeof opts === 'string' ? opts : (opts && (opts.url || opts.target || opts.href));
+        if (url && /^https?:\/\//i.test(url) && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
+          window.CodexAndroid.openExternalUrl(url);
+        }
+      }
+    }
+    class AppServerService extends RpcTarget {
+      async respond(payload) {
+        const resp = payload && (payload.response || payload);
+        if (resp && resp.id !== undefined) {
+          sendJsonRpc({ jsonrpc: '2.0', id: resp.id, result: resp.result, error: resp.error });
+        }
+      }
+      async abandon() {}
+    }
+    class AppServerLifecycleService extends RpcTarget {
+      getStatus() { return { state: wsOpen ? 'connected' : 'connecting' }; }
+      async restart() {
+        if (window.CodexAndroid && window.CodexAndroid.restartBackend) {
+          window.CodexAndroid.restartBackend();
+        }
+      }
+    }
+    class WorkspaceFilesService extends RpcTarget {
+      async listDirectory(req) {
+        const dirPath = (req && (req.path || req.directoryPath || req.root)) || PROJECTS_PATH || HOME_PATH;
+        try {
+          const r = await fetch('/api/fs?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(dirPath));
+          const j = await r.json();
+          return { entries: (j.entries || []).map(e => ({ name: e.name, path: e.path, isDirectory: !!e.isDir })) };
+        } catch {
+          return { entries: [] };
+        }
+      }
+      async createTemporaryFile() { return null; }
+      async releaseTemporaryFile() {}
+    }
+    class ProjectlessThreadsService extends RpcTarget {
+      readWorkspaceRoot() { return PROJECTS_PATH || HOME_PATH || '/'; }
+      createPaths() { return { workspaceRoot: PROJECTS_PATH || HOME_PATH || '/' }; }
+    }
+    class GlobalStateService extends RpcTarget {
+      get(key) { return getAtom('gs:' + key); }
+      set(key, val) { setAtom('gs:' + key, val); }
+      async updateAndPersist(key, updater) {
+        const prev = getAtom('gs:' + key);
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        setAtom('gs:' + key, next);
+        return next;
+      }
+    }
+    class SettingsService extends RpcTarget {
+      get() { return getAtom('settings') || {}; }
+      set(val) { setAtom('settings', val || {}); }
+      subscribe() { return null; }
+    }
+    class ApplicationStateService extends RpcTarget {
+      get() { return {}; }
+      subscribe() { return null; }
+    }
+    class RendererLifecycleService extends RpcTarget {
+      markReady() {}
+      markFirstContentVisible() {}
+      onReady() {}
+    }
+    class WindowNavigationService extends RpcTarget {
+      setHistorySwipeNavigationState() {}
+    }
+    class NotificationsService extends RpcTarget {
+      show() {}
+      hide() {}
+    }
+    class BrowserPreferencesService extends RpcTarget {
+      isDefaultBrowser() { return false; }
+    }
+    class ProcessMemoryService extends RpcTarget {
+      getMemoryInfo() { return null; }
+    }
+
+    class AppHost extends RpcTarget {
+      get telemetry() { return new TelemetryService(); }
+      subscribeStartupProgress() { return null; }
+      online() {}
+      get services() {
+        return {
+          desktopRpc: { family: 'public', apiVersion: 18, minimumApiVersion: 5 },
+          windowAppServerEvents: 'all',
+          startup: new StartupService(),
+          executionHosts: new ExecutionHostsService(),
+          appInfo: new AppInfoService(),
+          httpFetch: new HttpFetchService(),
+          desktopWindow: new DesktopWindowService(),
+          desktopApplication: new DesktopApplicationService(),
+          openIn: new OpenInService(),
+          appServer: new AppServerService(),
+          appServerLifecycle: new AppServerLifecycleService(),
+          workspaceFiles: new WorkspaceFilesService(),
+          projectlessThreads: new ProjectlessThreadsService(),
+          globalState: new GlobalStateService(),
+          settings: new SettingsService(),
+          applicationState: new ApplicationStateService(),
+          rendererLifecycle: new RendererLifecycleService(),
+          windowNavigation: new WindowNavigationService(),
+          notifications: new NotificationsService(),
+          browserPreferences: new BrowserPreferencesService(),
+          processMemory: new ProcessMemoryService(),
+        };
+      }
+    }
+    return new AppHost();
+  }
+
+  function createAppServerManagerRpcTarget() {
+    const Capn = window.__CodexCapnWeb;
+    if (!Capn || !Capn.RpcTarget) return null;
+    const { RpcTarget } = Capn;
+    class AppServerManager extends RpcTarget {
+      async request(req) {
+        if (req && req.id !== undefined) {
+          inflightHostIds.set(req.id, 'local');
+        }
+        sendJsonRpc({ jsonrpc: '2.0', id: req.id, method: req.method, params: req.params || {} });
+      }
+      async notify(method, params) {
+        sendJsonRpc({ jsonrpc: '2.0', method, params: params || {} });
+      }
+      getStatus() {
+        return { state: wsOpen ? 'connected' : 'connecting', transport: 'stdio' };
+      }
+    }
+    return new AppServerManager();
   }
 
   // ---- Main sendMessageFromView router ----
@@ -259,11 +487,18 @@
         }
         return;
       }
-      case 'persisted-atom-update': {
-        if (msg.key !== undefined) setAtom(msg.key, msg.value);
+      case 'persisted-atom-reset': {
+        if (msg.key !== undefined) {
+          try { localStorage.removeItem(ATOM_PREFIX + msg.key); } catch {}
+        }
         return;
       }
-      case 'open-folder-dialog':
+      case 'copy-to-clipboard': {
+        if (msg.text && window.CodexAndroid && window.CodexAndroid.copyToClipboard) {
+          window.CodexAndroid.copyToClipboard(String(msg.text));
+        }
+        return;
+      }
       case 'pick-folder':
       case 'select-workspace-folder': {
         if (window.CodexAndroid && window.CodexAndroid.pickFolder) {
@@ -271,74 +506,60 @@
         }
         return;
       }
-      case 'copy-to-clipboard': {
-        if (msg.text && window.CodexAndroid && window.CodexAndroid.copyToClipboard) {
-          window.CodexAndroid.copyToClipboard(msg.text);
-        }
-        return;
-      }
       default:
-        // Non-blocking log for any desktop-only IPC message
         return;
     }
   }
 
-  // ---- Expose window.codexWindowType & window.electronBridge (matches preload.js) ----
-  const displayRect = {
-    x: 0,
-    y: 0,
-    width: window.innerWidth || 390,
-    height: window.innerHeight || 844,
-  };
-
+  // ---- Expose official window globals ----
   window.codexWindowType = 'electron';
   window.electronBridge = {
     windowType: 'electron',
     usesStagingWidgetSandbox: false,
-    acknowledgeChunkedMessage: (transferId, sequence) => {
-      record('chunk-ack', `${transferId}#${sequence}`);
-    },
-    preloadStartedAtMs: Date.now(),
+    acknowledgeChunkedMessage: () => {},
+    preloadStartedAtMs: performance.timeOrigin,
     getTileMemoryBudgetCounts: () => null,
     sendMessageFromView,
-    getPathForFile: (file) => (file && file.path) || null,
+    getPathForFile: () => null,
     startFileDrag: () => false,
-    connectGitWorker: async (arg) => {
-      record('connectGitWorker', arg || {});
-      return null;
-    },
+    connectGitWorker: async () => null,
     initialDisplays: [{
       id: 1,
-      bounds: displayRect,
-      workArea: displayRect,
+      bounds: { x: 0, y: 0, width: window.screen.width || 412, height: window.screen.height || 915 },
+      workArea: { x: 0, y: 0, width: window.innerWidth || 412, height: window.innerHeight || 915 },
       scaleFactor: window.devicePixelRatio || 2,
     }],
     initialReducedMotionPreference: 'no-preference',
     initialOpaqueWindowSurfaceEnabled: true,
-    sentryInitOptions: null,
-    desktopUserAgent: `Codex Desktop/26.1215.22330 (Linux; arm64)`,
+    sentryInitOptions: undefined,
+    desktopUserAgent: `Codex Desktop/${CODEX_VERSION} (Linux; arm64)`,
     buildFlavor: 'prod',
     intelMacBuild: false,
   };
 
-  // ---- Intercept MessagePort handshakes from official renderer ----
+  // ---- Intercept Cap'n Web MessagePort handshakes from official renderer ----
   window.addEventListener('message', (e) => {
     if (e.source !== window || !e.data || typeof e.data !== 'object') return;
     const t = e.data.type;
-    if (t === 'connect-app-host' ||
-        t === 'codex_desktop:connect-app-server-manager' ||
-        t === 'codex_desktop:connect-app-data-worker' ||
-        t === 'codex-shared-texture-create') {
-      record('port-handshake', `${t} (ports=${e.ports ? e.ports.length : 0})`);
+    if (t === 'connect-app-host') {
+      const port = e.data.port || (e.ports && e.ports[0]);
+      if (port && window.__CodexCapnWeb && window.__CodexCapnWeb.newMessagePortRpcSession) {
+        const target = createAppHostRpcTarget();
+        window.__CodexCapnWeb.newMessagePortRpcSession(port, target);
+        record('rpc', 'connect-app-host attached (CapnWeb)');
+      }
+    } else if (t === 'codex_desktop:connect-app-server-manager') {
+      const port = e.ports && e.ports[0];
+      if (port && window.__CodexCapnWeb && window.__CodexCapnWeb.newMessagePortRpcSession) {
+        const target = createAppServerManagerRpcTarget();
+        window.__CodexCapnWeb.newMessagePortRpcSession(port, target);
+        record('rpc', 'connect-app-server-manager attached (CapnWeb)');
+      }
+    } else if (t === 'codex_desktop:connect-app-data-worker') {
+      record('rpc', 'connect-app-data-worker');
     }
   });
 
-  window.addEventListener('error', (e) => {
-    record('page-error', `${e.message} (${e.filename}:${e.lineno})`);
-  });
-  window.addEventListener('unhandledrejection', (e) => {
-    record('rejection', String(e.reason));
-  });
-
+  // Start WebSocket bridge immediately
   connectBridgeWs();
 })();

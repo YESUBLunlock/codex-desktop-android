@@ -225,6 +225,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                     + "window.__CODEX_HOME__=" + JSONObject.quote(runtime.home.getPath()) + ";"
                     + "window.__CODEX_PROJECTS__=" + JSONObject.quote(runtime.projects.getPath()) + ";"
                     + "</script>\n"
+                    + "<script src=\"/__codex_patches/capnweb-host.js\"></script>\n"
                     + "<script src=\"/__codex_patches/electron-shim.js\"></script>\n"
                     + "<link rel=\"stylesheet\" href=\"/__codex_patches/mobile-layout.css\" />\n";
             String bodyInject = "\n<script defer src=\"/__codex_patches/mobile-adapt.js\"></script>\n";

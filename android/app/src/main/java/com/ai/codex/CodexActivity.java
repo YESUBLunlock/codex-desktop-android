@@ -11,8 +11,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
-import android.view.Gravity;
-import android.view.View;
 import android.view.Window;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
@@ -21,15 +19,12 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -38,8 +33,7 @@ import org.json.JSONObject;
 
 /**
  * Native Android WebView host for de-virtualized Codex Mobile.
- * Replaces X11/Lorie/PRoot display with hardware-accelerated Android WebView
- * and native IME adjustResize support.
+ * Launches directly into the WebView without an intermediate Termux splash screen.
  */
 public final class CodexActivity extends AppCompatActivity implements CodexNativeService.StateListener {
     private static volatile boolean visible;
@@ -50,11 +44,7 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
 
     private FrameLayout rootLayout;
     private WebView webView;
-    private LinearLayout splashOverlay;
-    private ProgressBar splashProgress;
-    private TextView splashTitle;
-    private TextView splashDetail;
-    private Button retryButton;
+    private AlertDialog errorDialog;
 
     private String loadedUrl = "";
     private boolean pageReady = false;
@@ -76,14 +66,18 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        applySystemBars(true, "#0D0D0F");
+        boolean nightMode = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        String initialBg = nightMode ? "#0D0D0F" : "#FFFFFF";
+        applySystemBars(nightMode, initialBg);
 
         rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.parseColor("#0D0D0F"));
+        rootLayout.setBackgroundColor(Color.parseColor(initialBg));
         rootLayout.setFitsSystemWindows(true);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#0D0D0F"));
+        webView.setBackgroundColor(Color.parseColor(initialBg));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -115,10 +109,6 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
             @Override
             public void onPageFinished(WebView view, String url) {
                 pageReady = true;
-                splashOverlay.animate().alpha(0f).setDuration(180).withEndAction(() -> {
-                    splashOverlay.setVisibility(View.GONE);
-                    splashOverlay.setAlpha(1f);
-                }).start();
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -129,11 +119,6 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         });
 
         rootLayout.addView(webView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT));
-
-        buildSplashOverlay();
-        rootLayout.addView(splashOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -161,53 +146,6 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         handleIncomingIntent(getIntent());
     }
 
-    private void buildSplashOverlay() {
-        float dp = getResources().getDisplayMetrics().density;
-        splashOverlay = new LinearLayout(this);
-        splashOverlay.setOrientation(LinearLayout.VERTICAL);
-        splashOverlay.setGravity(Gravity.CENTER);
-        splashOverlay.setBackgroundColor(Color.parseColor("#0D0D0F"));
-        int pad = (int) (32 * dp);
-        splashOverlay.setPadding(pad, pad, pad, pad);
-
-        splashTitle = new TextView(this);
-        splashTitle.setText("Codex");
-        splashTitle.setTextSize(28);
-        splashTitle.setTextColor(Color.WHITE);
-        splashTitle.setGravity(Gravity.CENTER);
-        splashOverlay.addView(splashTitle);
-
-        splashProgress = new ProgressBar(this);
-        LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
-                (int) (36 * dp), (int) (36 * dp));
-        progLp.topMargin = (int) (20 * dp);
-        splashOverlay.addView(splashProgress, progLp);
-
-        splashDetail = new TextView(this);
-        splashDetail.setText("正在启动原生引擎...");
-        splashDetail.setTextSize(14);
-        splashDetail.setTextColor(Color.parseColor("#A1A1AA"));
-        splashDetail.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        detLp.topMargin = (int) (14 * dp);
-        splashOverlay.addView(splashDetail, detLp);
-
-        retryButton = new Button(this);
-        retryButton.setText("重试启动");
-        retryButton.setVisibility(View.GONE);
-        retryButton.setOnClickListener(v -> {
-            retryButton.setVisibility(View.GONE);
-            splashProgress.setVisibility(View.VISIBLE);
-            splashDetail.setText("正在重新启动...");
-            CodexNativeService.startService(this);
-        });
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        btnLp.topMargin = (int) (20 * dp);
-        splashOverlay.addView(retryButton, btnLp);
-    }
-
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -228,23 +166,24 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             if ("ready".equals(state.phase) && state.appUrl != null && !state.appUrl.isEmpty()) {
+                if (errorDialog != null && errorDialog.isShowing()) {
+                    errorDialog.dismiss();
+                }
                 if (!state.appUrl.equals(loadedUrl)) {
                     loadedUrl = state.appUrl;
                     pageReady = false;
                     webView.loadUrl(loadedUrl);
                 }
             } else if ("error".equals(state.phase)) {
-                splashOverlay.setVisibility(View.VISIBLE);
-                splashProgress.setVisibility(View.GONE);
-                splashDetail.setText("启动失败：" + state.detail);
-                retryButton.setVisibility(View.VISIBLE);
-            } else {
-                if (!pageReady) {
-                    splashOverlay.setVisibility(View.VISIBLE);
-                    splashProgress.setVisibility(View.VISIBLE);
-                    retryButton.setVisibility(View.GONE);
-                    splashDetail.setText(state.detail != null && !state.detail.isEmpty() ? state.detail : "正在启动原生引擎...");
+                if (errorDialog != null && errorDialog.isShowing()) {
+                    errorDialog.dismiss();
                 }
+                errorDialog = new AlertDialog.Builder(this)
+                        .setTitle("Codex 启动失败")
+                        .setMessage(state.detail != null ? state.detail : "原生引擎启动异常")
+                        .setPositiveButton("重试", (d, w) -> CodexNativeService.startService(this))
+                        .setNegativeButton("关闭", null)
+                        .show();
             }
         });
     }
@@ -266,6 +205,9 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     @Override
     protected void onDestroy() {
         CodexNativeService.removeListener(this);
+        if (errorDialog != null && errorDialog.isShowing()) {
+            errorDialog.dismiss();
+        }
         if (webView != null) {
             webView.removeJavascriptInterface("CodexAndroid");
             webView.destroy();
