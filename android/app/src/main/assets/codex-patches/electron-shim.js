@@ -79,11 +79,27 @@
   // ---- Local WebSocket connection to native codex app-server ----
   let ws = null;
   let wsOpen = false;
+  let backendReady = false;
   let nextRpcId = 100000;
   const outQueue = [];
   const inflightHostIds = new Map();
   const pendingRpcPromises = new Map();
   const managerNotifListeners = new Set();
+
+  function disconnectBackend(reason) {
+    if (backendReady) {
+      emitToView({ type: 'codex-app-server-connection-changed', hostId: 'local',
+        state: 'disconnected', progress: null, error: reason || 'App-server disconnected',
+        sshAuthenticationRetryAt: null, transport: 'stdio' });
+    }
+    backendReady = false;
+    for (const [id, pending] of pendingRpcPromises) {
+      pending.reject(new Error(reason || 'App-server disconnected'));
+    }
+    pendingRpcPromises.clear();
+    inflightHostIds.clear();
+    outQueue.length = 0;
+  }
 
   function sendJsonRpc(obj) {
     const line = JSON.stringify(obj);
@@ -138,7 +154,6 @@
       while (outQueue.length > 0) {
         ws.send(outQueue.shift());
       }
-      setTimeout(broadcastConnected, 150);
     };
 
     ws.onmessage = (ev) => {
@@ -147,7 +162,14 @@
 
       if (msg.type === 'bridge_status') {
         record('bridge_status', msg);
-        if (msg.alive) broadcastConnected();
+        if (msg.alive && msg.initialized) {
+          if (!backendReady) {
+            backendReady = true;
+            broadcastConnected();
+          }
+        } else {
+          disconnectBackend(msg.reason || 'App-server unavailable');
+        }
         return;
       }
 
@@ -197,6 +219,7 @@
 
     ws.onclose = () => {
       wsOpen = false;
+      disconnectBackend('WebSocket disconnected');
       record('ws', 'disconnected, reconnecting...');
       setTimeout(connectBridgeWs, 1500);
     };
@@ -435,9 +458,9 @@
       async listDirectory(req) {
         const dirPath = (req && (req.path || req.directoryPath || req.root)) || PROJECTS_PATH || HOME_PATH;
         try {
-          const r = await fetch('/api/fs?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(dirPath));
+          const r = await fetch('/api/fs/list?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(dirPath));
           const j = await r.json();
-          return { entries: (j.entries || []).map(e => ({ name: e.name, path: e.path, isDirectory: !!e.isDir })) };
+          return { entries: (j.items || []).map(e => ({ name: e.name, path: e.path, isDirectory: !!e.isDir })) };
         } catch {
           return { entries: [] };
         }
@@ -826,7 +849,7 @@
       case 'ready':
       case 'view-focused':
       case 'renderer-ready': {
-        if (wsOpen) broadcastConnected();
+        if (backendReady) broadcastConnected();
         return;
       }
       case 'open-in-browser':

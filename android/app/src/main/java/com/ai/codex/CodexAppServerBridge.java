@@ -205,11 +205,18 @@ public final class CodexAppServerBridge implements AutoCloseable {
     private void handleInitResponse(String line) {
         try {
             JSONObject obj = new JSONObject(line);
-            JSONObject result = obj.optJSONObject("result");
-            if (result != null) {
-                String ua = result.optString("userAgent", "");
-                if (!ua.isEmpty()) serverVersion = ua;
+            if (obj.has("error")) {
+                appendLog("[bridge] initialize rejected: " + obj.optJSONObject("error"));
+                notifyState(false, "initialize rejected");
+                return;
             }
+            JSONObject result = obj.optJSONObject("result");
+            if (result == null) {
+                appendLog("[bridge] initialize returned no result");
+                return;
+            }
+            String ua = result.optString("userAgent", "");
+            if (!ua.isEmpty()) serverVersion = ua;
             JSONObject initializedNotif = new JSONObject()
                     .put("jsonrpc", "2.0")
                     .put("method", "initialized")

@@ -192,10 +192,14 @@ public final class CodexNativeService extends Service {
             CodexLocalHttpServer server = new CodexLocalHttpServer(this, tr, appBridge, officialAsar);
             this.httpServer = server;
 
-            // Wait briefly for initialize handshake (non-blocking if slow)
-            long deadline = System.currentTimeMillis() + 3500;
+            // Do not present an uninitialized app-server as a ready desktop host.
+            long deadline = System.currentTimeMillis() + 15000;
             while (!appBridge.isInitialized() && System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(100); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+
+            if (!appBridge.isInitialized()) {
+                throw new IllegalStateException("codex app-server 未在 15 秒内完成初始化；请检查后端日志");
             }
 
             updateNotification("Codex 原生运行中 (" + tr.version + ")");
@@ -203,6 +207,7 @@ public final class CodexNativeService extends Service {
                     server.getPort(), server.getToken(),
                     tr.version, tr.home.getPath(), tr.projects.getPath()));
         } catch (Exception e) {
+            shutdownResources();
             Log.e(TAG, "Failed to boot native Codex runtime", e);
             try {
                 Files.writeString(new File(getFilesDir(), "last-startup-error.txt").toPath(),

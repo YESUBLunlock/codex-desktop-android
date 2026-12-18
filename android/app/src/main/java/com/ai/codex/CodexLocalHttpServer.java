@@ -158,7 +158,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             }
 
             if ("/ws".equals(path) && "websocket".equalsIgnoreCase(headers.get("upgrade"))) {
-                if (!isAuthorized(headers, query)) {
+                if (!isAuthorized(headers, query) || !isSameOrigin(headers)) {
                     sendText(out, 403, "text/plain", "Forbidden");
                     socket.close();
                     return;
@@ -178,12 +178,20 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             }
 
             if (path.startsWith("/api/")) {
-                if (!isAuthorized(headers, query)) {
+                if (!isAuthorized(headers, query) || !isSameOrigin(headers)) {
                     sendJson(out, 403, new JSONObject().put("error", "unauthorized"));
                     socket.close();
                     return;
                 }
                 handleApi(method, path, query, body, out);
+                socket.close();
+                return;
+            }
+
+            // The index embeds the bearer token. Never serve it to another local app.
+            if (("/".equals(path) || "/index.html".equals(path)
+                    || "/detached-window.html".equals(path)) && !isAuthorized(headers, query)) {
+                sendText(out, 403, "text/plain", "Forbidden");
                 socket.close();
                 return;
             }
@@ -272,6 +280,11 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         String provided = headers.get("x-codex-token");
         if (provided == null) provided = query.get("token");
         return token.equals(provided);
+    }
+
+    private boolean isSameOrigin(Map<String, String> headers) {
+        String origin = headers.get("origin");
+        return origin == null || getBaseUrl().equals(origin);
     }
 
     private void handleApi(String method, String path, Map<String, String> query, byte[] body, OutputStream out) throws Exception {
