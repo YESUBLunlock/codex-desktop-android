@@ -80,6 +80,7 @@
   let ws = null;
   let wsOpen = false;
   let backendReady = false;
+  let canQueueBeforeReady = true;
   let nextRpcId = 100000;
   const outQueue = [];
   const inflightHostIds = new Map();
@@ -93,31 +94,45 @@
         sshAuthenticationRetryAt: null, transport: 'stdio' });
     }
     backendReady = false;
+    canQueueBeforeReady = false;
     for (const [id, pending] of pendingRpcPromises) {
       pending.reject(new Error(reason || 'App-server disconnected'));
     }
     pendingRpcPromises.clear();
+    for (const [id, hostId] of inflightHostIds) {
+      emitToView({ type: 'mcp-response', hostId, message: { jsonrpc: '2.0', id,
+        error: { code: -32000, message: reason || 'App-server disconnected' } }, receivedAtMs: Date.now() });
+    }
     inflightHostIds.clear();
     outQueue.length = 0;
   }
 
-  function sendJsonRpc(obj) {
+  function sendJsonRpc(obj, queueDuringStartup = false) {
     const line = JSON.stringify(obj);
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (backendReady && ws && ws.readyState === WebSocket.OPEN) {
       ws.send(line);
-    } else {
-      outQueue.push(line);
+      return true;
+    } else if (queueDuringStartup && canQueueBeforeReady) {
+      outQueue.push(obj);
+      return true;
     }
+    return false;
   }
 
   function requestJsonRpc(method, params, explicitId) {
     const id = explicitId !== undefined ? explicitId : (++nextRpcId);
     return new Promise((resolve, reject) => {
       pendingRpcPromises.set(id, { resolve, reject });
-      sendJsonRpc({ jsonrpc: '2.0', id, method, params: params !== undefined ? params : {} });
+      if (!sendJsonRpc({ jsonrpc: '2.0', id, method, params: params !== undefined ? params : {} }, true)) {
+        pendingRpcPromises.delete(id);
+        reject(new Error('App-server unavailable: ' + method));
+        return;
+      }
       setTimeout(() => {
         if (pendingRpcPromises.has(id)) {
           pendingRpcPromises.delete(id);
+          const index = outQueue.findIndex(req => req.id === id);
+          if (index !== -1) outQueue.splice(index, 1);
           reject(new Error('App-server request timed out: ' + method));
         }
       }, 30000);
@@ -151,9 +166,6 @@
     ws.onopen = () => {
       wsOpen = true;
       record('ws', 'connected to native codex app-server');
-      while (outQueue.length > 0) {
-        ws.send(outQueue.shift());
-      }
     };
 
     ws.onmessage = (ev) => {
@@ -165,9 +177,11 @@
         if (msg.alive && msg.initialized) {
           if (!backendReady) {
             backendReady = true;
+            canQueueBeforeReady = false;
+            while (outQueue.length > 0) ws.send(JSON.stringify(outQueue.shift()));
             broadcastConnected();
           }
-        } else {
+        } else if (!msg.alive || backendReady) {
           disconnectBackend(msg.reason || 'App-server unavailable');
         }
         return;
@@ -806,7 +820,7 @@
         sendJsonRpc({ jsonrpc: '2.0', method, params: params || {} });
       }
       getStatus() {
-        return { state: wsOpen ? 'connected' : 'connecting', transport: 'stdio' };
+        return { state: backendReady ? 'connected' : 'connecting', transport: 'stdio' };
       }
     }
     return new AppServerManager();
@@ -824,12 +838,18 @@
         if (req && req.id !== undefined) {
           inflightHostIds.set(req.id, msg.hostId || 'local');
         }
-        sendJsonRpc({
+        const accepted = sendJsonRpc({
           jsonrpc: '2.0',
           id: req.id,
           method: req.method,
           params: req.params !== undefined ? req.params : {},
-        });
+        }, true);
+        if (!accepted && req.id !== undefined) {
+          inflightHostIds.delete(req.id);
+          emitToView({ type: 'mcp-response', hostId: msg.hostId || 'local', message: {
+            jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'App-server unavailable' }
+          }, receivedAtMs: Date.now() });
+        }
         return;
       }
       case 'mcp-response': {

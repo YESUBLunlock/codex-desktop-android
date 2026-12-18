@@ -647,7 +647,11 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                     if (fin) {
                         String text = fragmentBuf.toString(StandardCharsets.UTF_8.name());
                         fragmentBuf.reset();
-                        bridge.sendRaw(text);
+                        if (!bridge.isAlive() || !bridge.isInitialized() || !bridge.sendRaw(text)) {
+                            client.sendText(new JSONObject().put("type", "bridge_status")
+                                    .put("alive", false).put("initialized", false)
+                                    .put("reason", "app-server unavailable").toString());
+                        }
                     }
                 }
             }
@@ -779,6 +783,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                 + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + data.length + "\r\n"
                 + "Cache-Control: no-store\r\n"
+                + "Referrer-Policy: no-referrer\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(header.getBytes(StandardCharsets.US_ASCII));
         out.write(data);

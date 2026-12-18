@@ -36,6 +36,8 @@ function startBridge(t) {
   for (const file of ['capnweb-host.js', 'electron-shim.js']) {
     vm.runInContext(readFileSync(resolve(assets, file), 'utf8'), ctx, { filename: file });
   }
+  socket.onopen();
+  socket.onmessage({ data: JSON.stringify({ type: 'bridge_status', alive: true, initialized: true }) });
   const { port1, port2 } = new MessageChannel();
   t.after(() => {
     port1.close();

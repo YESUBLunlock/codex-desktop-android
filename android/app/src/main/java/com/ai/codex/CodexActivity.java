@@ -106,17 +106,21 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (uri == null) return false;
-                String host = uri.getHost();
-                if ("127.0.0.1".equals(host) || "localhost".equals(host)) {
+                if (sameWebOrigin(loadedUrl, uri.toString())) {
                     return false;
                 }
-                openExternalUrlInternal(uri.toString());
+                if (request.isForMainFrame() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+                    openExternalUrlInternal(uri.toString());
+                }
                 return true;
             }
 
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 pageReady = false;
+                if (!sameWebOrigin(loadedUrl, url)) {
+                    view.stopLoading();
+                }
             }
 
             @Override

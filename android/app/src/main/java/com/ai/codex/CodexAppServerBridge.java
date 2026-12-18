@@ -221,7 +221,10 @@ public final class CodexAppServerBridge implements AutoCloseable {
                     .put("jsonrpc", "2.0")
                     .put("method", "initialized")
                     .put("params", new JSONObject());
-            sendRaw(initializedNotif.toString());
+            if (!sendRaw(initializedNotif.toString())) {
+                notifyState(false, "initialized notification could not be sent");
+                return;
+            }
             initialized = true;
             appendLog("[bridge] codex app-server initialized" + (serverVersion.isEmpty() ? "" : " (" + serverVersion + ")"));
             notifyState(true, "initialized");
