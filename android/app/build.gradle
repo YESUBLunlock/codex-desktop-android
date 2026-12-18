@@ -7,6 +7,7 @@ def releaseName = ['major', 'minor', 'patch', 'build'].collect { key ->
     if (!(value ==~ /0|[1-9][0-9]*/)) throw new GradleException('Invalid release version component: ' + key)
     value
 }.join('.')
+
 android {
     namespace 'com.ai.codex'
     compileSdk 37
@@ -16,7 +17,7 @@ android {
         minSdk 30
         targetSdk 37
         versionCode providers.gradleProperty('codexVersionCode').map { it.toInteger() }.getOrElse(releaseVersion.getProperty('versionCode').toInteger())
-        versionName providers.gradleProperty('codexVersionName').getOrElse(releaseName)
+        versionName providers.gradleProperty('codexVersionName').getOrElse(releaseName + '-native-mobile')
         testInstrumentationRunner 'com.ai.codex.recovery.HardCrashInstrumentation'
         ndk { abiFilters 'arm64-v8a' }
     }
@@ -25,11 +26,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
         coreLibraryDesugaringEnabled true
     }
-    packaging { jniLibs {
-        useLegacyPackaging true
-        keepDebugSymbols += ['**/libtermux-va.so', '**/libtva-probe.so']
-    } }
-    sourceSets.main.jniLibs.srcDirs = [providers.gradleProperty('codexRuntimeJni').getOrElse('../native/runtime')]
+    packaging { jniLibs { useLegacyPackaging true } }
     externalNativeBuild { cmake { path '../install-native/CMakeLists.txt'; version '3.22.1' } }
     buildTypes { debug { debuggable true } }
     buildFeatures { aidl true }
@@ -43,7 +40,6 @@ androidComponents {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
-    implementation project(':lorie')
     implementation 'com.github.MuntashirAkon:libadb-android:3.1.1'
     implementation 'org.conscrypt:conscrypt-android:2.5.3'
     implementation 'org.bouncycastle:bcpkix-jdk15to18:1.81'
@@ -66,16 +62,8 @@ def addAssets = { task ->
     }
 }
 android.androidResources.noCompress.add('tgz')
-def videoInputs = providers.gradleProperty('codexVideoInputs')
-if (videoInputs.isPresent()) {
-    def video = file(videoInputs.get())
-    android.sourceSets.main.assets.srcDir(new File(video, 'assets'))
-    android.sourceSets.main.jniLibs.srcDir(new File(video, 'jni'))
-}
 android.androidResources.ignoreAssetsPattern = '!.svn:!.git:!.DS_Store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
-// Same-runtime hotfixes require an initialized installation. Still validate
-// the original inputs and retain the exact installed runtime identities.
-def hotfix = providers.gradleProperty('codexSameRuntimeHotfix').getOrElse('false').toBoolean()
+
 def termuxAssets = providers.gradleProperty('codexTermuxAssets')
 if (termuxAssets.isPresent()) {
     def supplied = file(termuxAssets.get()).canonicalFile
@@ -85,94 +73,21 @@ if (termuxAssets.isPresent()) {
     def runtime = new groovy.json.JsonSlurper().parse(descriptor)
     if (runtime.schema != 'codex.termux.runtime.v1' || runtime.architecture != 'aarch64' || archive.length() != runtime.archiveBytes)
         throw new GradleException('Embedded Termux payload differs from its descriptor')
-    if (hotfix) {
-        def metadata = tasks.register('syncHotfixTermuxMetadata', IntegrationAssets) {
-            from(supplied) { include 'termux-runtime/manifest.json', 'termux-runtime/packages.lock.json' }
-            outputDir.set(layout.buildDirectory.dir('generated/hotfixTermux'))
-            into outputDir
-        }
-        addAssets(metadata)
-    } else android.sourceSets.main.assets.srcDir(supplied)
+    android.sourceSets.main.assets.srcDir(supplied)
 }
 
-// Full packages store the Debian desktop once in the image. Upgrade packages
-// carry desktop metadata (or an explicit desktop update) and the Termux runtime.
-def reuseImage = providers.gradleProperty('codexPayloadsFromPhoneImage').getOrElse('false').toBoolean()
-def desktopAssets = providers.gradleProperty('codexDesktopClientAssets')
-if (desktopAssets.isPresent()) {
-    def supplied = file(desktopAssets.get()).canonicalFile
-    def descriptor = new File(supplied, 'desktop-client/manifest.json')
-    if (!descriptor.isFile()) throw new GradleException('Desktop payload descriptor is missing')
-    def desktop = new groovy.json.JsonSlurper().parse(descriptor)
-    if (desktop.schema != 'codex.desktop.payload.v1' || desktop.architecture != 'arm64')
-        throw new GradleException('Unsupported desktop payload')
-    def task = tasks.register('syncDesktopPayload', IntegrationAssets) {
-        from(supplied) {
-            include 'desktop-client/manifest.json'
-            if (!reuseImage && !hotfix) include 'desktop-client/client.tgz'
-        }
-        outputDir.set(layout.buildDirectory.dir('generated/desktopPayload'))
-        into outputDir
-    }
-    addAssets(task)
-}
-def imageAssets = providers.gradleProperty('codexPhoneImageAssets')
-def embedImage = providers.gradleProperty('codexEmbedPhoneImage').getOrElse('false').toBoolean()
-if (hotfix && (embedImage || reuseImage || !imageAssets.isPresent() || !desktopAssets.isPresent()))
-    throw new GradleException('Same-runtime hotfix requires metadata only for the installed desktop and image')
-if (reuseImage && (!embedImage || !imageAssets.isPresent() || !desktopAssets.isPresent()))
-    throw new GradleException('Desktop image reuse requires the image and desktop descriptors')
-if (imageAssets.isPresent()) {
-    def supplied = file(imageAssets.get()).canonicalFile
-    def releaseFile = new File(supplied, 'phone-runtime/release.json')
-    def inventoryFile = new File(supplied, 'phone-runtime/inventory.json')
-    if (!releaseFile.isFile() || !inventoryFile.isFile()) throw new GradleException('Debian image descriptors are missing')
-    def release = new groovy.json.JsonSlurper().parse(releaseFile)
-    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(inventoryFile.bytes).encodeHex().toString()
-    if (release.format != 'codex.phone-image.v1' || digest != release.inventorySha256
-            || inventoryFile.length() != release.inventoryBytes || release.accountIncluded || release.keyringIncluded)
-        throw new GradleException('Debian image descriptors differ from their inventory')
-    if (embedImage) {
-        def archive = new File(supplied, 'phone-runtime/codex-phone-rootfs.tar.gz')
-        if (!archive.isFile() || archive.length() != release.spec.compressedBytes)
-            throw new GradleException('The complete APK requires its Debian desktop image')
-    }
-    def task = tasks.register('syncPhoneImageAssets', IntegrationAssets) {
-        from(supplied) {
-            include 'phone-runtime/release.json', 'phone-runtime/inventory.json'
-            if (embedImage) include 'phone-runtime/codex-phone-rootfs.tar.gz'
-            rename { name -> name == 'codex-phone-rootfs.tar.gz' ? 'codex-phone-rootfs.tgz' : name }
-        }
-        outputDir.set(layout.buildDirectory.dir('generated/phoneImageAssets'))
-        into outputDir
-    }
-    addAssets(task)
-}
 def integration = tasks.register('syncDesktopIntegration', IntegrationAssets) {
     from(rootProject.file('../third-party/dsh-go-phone')) { into 'dsh-go-phone-notices' }
     from(rootProject.file('../plugins/codex-android')) { into 'codex-android'; exclude '**/__pycache__/**', '**/*.pyc' }
-    from(rootProject.file('../tools/runtime')) {
-        include 'install_phone_mcp.py', 'codex-workspace-provider.cjs', 'install-workspace-provider.py',
-                'codex_phone_profile.py', 'codex_native_dialogs.py', 'codex-phone-dialogs.css',
-                'workspace-node-check.cjs', 'workspace-python-check.py', 'workspace-render-check.py', 'codex-file-picker.cjs'
-        into 'codex-tools'
-    }
-    from(rootProject.file('../runtime/guest')) {
-        include 'codex-session.sh', 'codex_ime.py', 'keyboard-focus.js', 'codex_foldable.py',
-                'foldable-layout.js', 'codex-graphics.sh', 'codex-software-probe.py'
-        into 'codex-tools'
-    }
-    from(rootProject.file('../tools/termux/cli_bridge.py')) { into 'codex-tools'; rename { 'termux-cli-bridge.py' } }
     from(rootProject.file('../tools/termux/terminal.py')) { into 'codex-tools' }
     outputDir.set(layout.buildDirectory.dir('generated/desktopIntegration'))
     into outputDir
 }
 addAssets(integration)
+
 def verifyPayload = tasks.register('verifyBackendPackaging') {
     doLast {
-        if (!termuxAssets.isPresent()) throw new GradleException('APK/AAB packaging requires -PcodexTermuxAssets; see tools/termux/package_runtime.py')
-        if (videoInputs.isPresent() && !new File(file(videoInputs.get()),'assets/termux-va/driver.tgz').isFile())
-            throw new GradleException('Missing Termux:VA inputs; run tools/video/prepare.py or tools/video/acquire.py')
+        if (!termuxAssets.isPresent()) throw new GradleException('APK packaging requires -PcodexTermuxAssets; see tools/termux/package_runtime.py')
     }
 }
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
@@ -181,17 +96,6 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         if (task.name in ['merge' + suffix + 'Assets', 'package' + suffix, 'package' + suffix + 'Bundle']) task.dependsOn(verifyPayload)
     }
 }
-tasks.register('verifyRuntimeLibraries') {
-    doLast {
-        def runtime = file(providers.gradleProperty('codexRuntimeJni').getOrElse('../native/runtime'))
-        def allowed = ['libproot.so', 'libproot-loader.so', 'libproot-loader32.so', 'libtalloc.so', 'libandroid-shmem.so']
-                .collect { 'arm64-v8a/' + it }.toSet()
-        def actual = fileTree(runtime).files.collect { runtime.toPath().relativize(it.toPath()).toString().replace('\\', '/') }.toSet()
-        if (actual != allowed) throw new GradleException('Debian runtime JNI inputs differ from the five maintained libraries')
-    }
-}
-tasks.named('preBuild').configure { dependsOn 'verifyRuntimeLibraries' }
+
 android.sourceSets.test.java.srcDir('src/compatibilityTest/java')
-// This local HTTPS integration fixture uses JDK's httpserver and a generated
-// CA/truststore. It has a separate Linux JVM runner, outside Android's boot API.
 android.sourceSets.test.java.exclude('**/TrustedHttpsArtifactTest.java')

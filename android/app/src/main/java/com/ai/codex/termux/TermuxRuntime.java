@@ -42,6 +42,10 @@ public final class TermuxRuntime {
         return children != null && java.util.Arrays.asList(children).contains("manifest.json");
     }
 
+    public TermuxRuntime(Context context) throws Exception {
+        this(context, null);
+    }
+
     public TermuxRuntime(Context context, String guestHome) throws Exception {
         this.context = context.getApplicationContext();
         try (InputStream input = context.getAssets().open("termux-runtime/manifest.json")) {
@@ -64,12 +68,17 @@ public final class TermuxRuntime {
         root = remaining == 0 ? parent : remaining == 1 ? parent + "/"
                 : parent + "/" + ("env" + "xxxxxxxx").substring(0, remaining - 1);
         prefix = new File(root, "usr");
-        if (guestHome == null || !guestHome.startsWith("/") || guestHome.contains(".."))
-            throw new IllegalStateException("Invalid existing desktop home");
-        home = new File(new File(context.getFilesDir(), "debian"), guestHome.substring(1)).getAbsoluteFile();
+        if (guestHome == null || guestHome.isEmpty()) {
+            home = com.ai.codex.CodexStoragePaths.nativeHome(context).toFile();
+        } else {
+            if (!guestHome.startsWith("/") || guestHome.contains(".."))
+                throw new IllegalStateException("Invalid existing desktop home");
+            home = new File(new File(context.getFilesDir(), "debian"), guestHome.substring(1)).getAbsoluteFile();
+        }
         if (!home.getCanonicalFile().toPath().startsWith(context.getFilesDir().getCanonicalFile().toPath()))
             throw new IllegalStateException("Existing desktop home is outside application data");
         codexHome = new File(home, ".codex");
+        if (!codexHome.isDirectory()) codexHome.mkdirs();
         projects = new File(context.getFilesDir(), "projects").getCanonicalFile();
     }
 

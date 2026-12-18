@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Codex Mobile</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Off-Canvas Drawer Backdrop -->
+    <div id="drawer-backdrop" class="backdrop" hidden></div>
+
+    <!-- Left Sidebar Drawer -->
+    <aside id="sidebar" class="sidebar" aria-hidden="true">
+      <div class="sidebar-header">
+        <div class="brand-row">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M9 10l3 2-3 2M13 14h3"/>
+          </svg>
+          <div>
+            <div class="brand-title">Codex</div>
+            <div id="sidebar-version" class="brand-sub">原生引擎 · 启动中</div>
+          </div>
+        </div>
+        <button id="btn-close-drawer" class="icon-btn" aria-label="关闭侧栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-workspace">
+        <div class="section-label">当前工作区</div>
+        <button id="btn-pick-workspace" class="workspace-card">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>
+          <span id="workspace-path-label" class="workspace-path">projects</span>
+          <span class="workspace-change">切换</span>
+        </button>
+      </div>
+
+      <div class="sidebar-search">
+        <input id="thread-search" type="search" placeholder="搜索对话..." autocomplete="off" />
+      </div>
+
+      <div class="sidebar-section-row">
+        <span class="section-label">最近对话</span>
+        <button id="btn-refresh-threads" class="text-btn">刷新</button>
+      </div>
+
+      <div id="thread-list" class="thread-list">
+        <div class="empty-hint">暂无对话</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-account" class="account-card">
+          <div class="account-avatar" id="account-avatar">?</div>
+          <div class="account-info">
+            <div id="account-name" class="account-name">未登录</div>
+            <div id="account-sub" class="account-sub">点击登录 ChatGPT 或配置 API Key</div>
+          </div>
+        </button>
+        <div class="sidebar-actions">
+          <button id="btn-android-tools" class="footer-chip">Android 工具</button>
+          <button id="btn-open-settings" class="footer-chip">设置</button>
+          <button id="btn-toggle-theme" class="footer-chip">浅色</button>
+          <button id="btn-open-logs" class="footer-chip">日志</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Mobile Viewport -->
+    <main class="main-view">
+      <!-- Compact Mobile Top Bar -->
+      <header class="topbar">
+        <button id="btn-open-drawer" class="icon-btn" aria-label="打开菜单">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+        <button id="btn-header-workspace" class="topbar-title-wrap">
+          <div id="header-title" class="topbar-title">新对话</div>
+          <div class="topbar-meta">
+            <span id="status-dot" class="status-dot connecting"></span>
+            <span id="header-cwd" class="topbar-cwd">连接中...</span>
+          </div>
+        </button>
+        <button id="btn-open-tools-sheet" class="icon-btn" aria-label="终端与 Git">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-5-6-5M12 19h8"/></svg>
+        </button>
+        <button id="btn-new-thread" class="icon-btn" aria-label="新建对话">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </header>
+
+      <!-- Auth Banner (shown if not logged in) -->
+      <div id="auth-banner" class="auth-banner" hidden>
+        <span>尚未登录 OpenAI / 配置 API Key</span>
+        <button id="btn-banner-login" class="banner-btn">立即登录</button>
+      </div>
+
+      <!-- Chat Message Stream -->
+      <section id="chat-scroll" class="chat-scroll">
+        <div id="welcome-view" class="welcome-view">
+          <div class="welcome-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+              <path d="M9 10l3 2-3 2M13 14h3"/>
+            </svg>
+          </div>
+          <h1 class="welcome-title">Codex Mobile</h1>
+          <p class="welcome-sub">已去除 PRoot / Debian / X11 虚拟化，直接驱动本地原生 codex 引擎</p>
+          <div class="quick-prompts">
+            <button class="prompt-chip" data-prompt="检查当前工作区的文件结构并总结项目架构">总结当前项目结构</button>
+            <button class="prompt-chip" data-prompt="查看当前 git status 和最近提交记录">查看 Git 状态</button>
+            <button class="prompt-chip" data-prompt="帮我写一个 Python 脚本并直接运行测试">编写并运行脚本</button>
+            <button class="prompt-chip" data-prompt="排查当前项目的潜在 Bug 并给出修复建议">代码审查与排错</button>
+          </div>
+        </div>
+        <div id="messages" class="messages"></div>
+      </section>
+
+      <!-- Composer Dock -->
+      <footer class="composer-dock">
+        <div class="control-pills">
+          <button id="pill-model" class="pill-btn">
+            <span class="pill-label">模型</span>
+            <span id="pill-model-val" class="pill-val">默认</span>
+          </button>
+          <button id="pill-effort" class="pill-btn">
+            <span class="pill-label">思考</span>
+            <span id="pill-effort-val" class="pill-val">medium</span>
+          </button>
+          <button id="pill-approval" class="pill-btn">
+            <span class="pill-label">审批</span>
+            <span id="pill-approval-val" class="pill-val">on-request</span>
+          </button>
+          <button id="pill-sandbox" class="pill-btn">
+            <span class="pill-label">沙箱</span>
+            <span id="pill-sandbox-val" class="pill-val">workspace</span>
+          </button>
+        </div>
+
+        <div class="composer-box">
+          <textarea id="composer-input" rows="1" placeholder="向 Codex 提问或下达编程任务..." autocomplete="off"></textarea>
+          <button id="btn-send" class="send-btn" aria-label="发送">
+            <svg id="icon-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            <svg id="icon-stop" viewBox="0 0 24 24" fill="currentColor" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Bottom Sheet Backdrop -->
+    <div id="sheet-backdrop" class="backdrop" hidden></div>
+
+    <!-- Generic Option Picker Bottom Sheet -->
+    <div id="picker-sheet" class="bottom-sheet" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 id="picker-title">选择</h2>
+        <button class="icon-btn sheet-close" data-close="picker-sheet">&times;</button>
+      </div>
+      <div id="picker-list" class="sheet-list"></div>
+    </div>
+
+    <!-- Approval Request Bottom Sheet -->
+    <div id="approval-sheet" class="bottom-sheet" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 id="approval-title">需要确认操作</h2>
+      </div>
+      <div id="approval-body" class="approval-body"></div>
+      <div class="approval-actions">
+        <button id="btn-approve-decline" class="btn-secondary danger">拒绝</button>
+        <button id="btn-approve-session" class="btn-secondary">本会话允许</button>
+        <button id="btn-approve-once" class="btn-primary">允许一次</button>
+      </div>
+    </div>
+
+    <!-- Terminal & Git Bottom Sheet -->
+    <div id="tools-sheet" class="bottom-sheet tall" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div class="tab-bar">
+          <button class="tab-btn active" data-tab="terminal">原生终端</button>
+          <button class="tab-btn" data-tab="git">Git 变更</button>
+          <button class="tab-btn" data-tab="files">目录浏览</button>
+        </div>
+        <button class="icon-btn sheet-close" data-close="tools-sheet">&times;</button>
+      </div>
+
+      <div id="tab-terminal" class="tab-panel active">
+        <div class="quick-cmd-row">
+          <button class="cmd-chip" data-cmd="pwd && ls -la">ls -la</button>
+          <button class="cmd-chip" data-cmd="git status -sb">git status</button>
+          <button class="cmd-chip" data-cmd="codex --version">codex -v</button>
+          <button class="cmd-chip" data-cmd="node -v && python3 --version">node/py</button>
+        </div>
+        <pre id="terminal-output" class="terminal-output">就绪。所有命令均在 Android 原生 Termux 环境中执行（无虚拟机）。</pre>
+        <div class="terminal-input-row">
+          <input id="terminal-cmd" type="text" placeholder="输入 bash 命令..." autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button id="btn-run-cmd" class="btn-primary small">运行</button>
+        </div>
+      </div>
+
+      <div id="tab-git" class="tab-panel">
+        <div class="git-toolbar">
+          <span id="git-branch-badge" class="badge">非 Git 仓库</span>
+          <button id="btn-refresh-git" class="text-btn">刷新</button>
+        </div>
+        <pre id="git-status-view" class="code-box"></pre>
+        <pre id="git-diff-view" class="diff-box"></pre>
+      </div>
+
+      <div id="tab-files" class="tab-panel">
+        <div class="fs-toolbar">
+          <button id="btn-fs-up" class="text-btn">上级目录</button>
+          <span id="fs-current-path" class="fs-path"></span>
+          <button id="btn-fs-use" class="btn-primary small">设为工作区</button>
+        </div>
+        <div class="fs-shortcuts">
+          <button id="btn-fs-native-picker" class="cmd-chip">系统目录选择</button>
+          <button id="btn-fs-projects" class="cmd-chip">应用 projects</button>
+          <button id="btn-fs-sdcard" class="cmd-chip">/sdcard</button>
+        </div>
+        <div id="fs-list" class="fs-list"></div>
+      </div>
+    </div>
+
+    <!-- Account & API Key Sheet -->
+    <div id="account-sheet" class="bottom-sheet" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2>账号与 API 配置</h2>
+        <button class="icon-btn sheet-close" data-close="account-sheet">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <div id="account-status-box" class="info-box">检测账号状态中...</div>
+
+        <div class="auth-section">
+          <div class="section-label">方式一：ChatGPT 官方 OAuth 登录</div>
+          <div class="btn-row">
+            <button id="btn-oauth-login" class="btn-primary">浏览器登录 ChatGPT</button>
+            <button id="btn-device-login" class="btn-secondary">设备码登录</button>
+          </div>
+          <div id="device-code-box" class="info-box" hidden></div>
+        </div>
+
+        <div class="auth-section">
+          <div class="section-label">方式二：OpenAI API Key / 自定义接口</div>
+          <input id="input-api-key" type="password" class="field-input" placeholder="sk-..." autocomplete="off" />
+          <input id="input-base-url" type="url" class="field-input" placeholder="可选：自定义 Base URL (如 https://api.openai.com/v1)" autocomplete="off" />
+          <input id="input-custom-model" type="text" class="field-input" placeholder="可选：默认模型名称 (如 gpt-5.2-codex)" autocomplete="off" />
+          <div class="btn-row">
+            <button id="btn-save-apikey" class="btn-primary">保存并应用</button>
+            <button id="btn-logout" class="btn-secondary danger">退出登录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings (config.toml) Sheet -->
+    <div id="settings-sheet" class="bottom-sheet tall" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2>设置 (~/.codex/config.toml)</h2>
+        <button class="icon-btn sheet-close" data-close="settings-sheet">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <textarea id="config-toml-editor" class="toml-editor" spellcheck="false" placeholder="# ~/.codex/config.toml"></textarea>
+        <div class="btn-row">
+          <button id="btn-save-config" class="btn-primary">保存配置</button>
+          <button id="btn-restart-backend" class="btn-secondary">重启原生引擎</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Logs Sheet -->
+    <div id="logs-sheet" class="bottom-sheet tall" hidden>
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2>原生引擎诊断日志</h2>
+        <button class="icon-btn sheet-close" data-close="logs-sheet">&times;</button>
+      </div>
+      <div class="sheet-body">
+        <pre id="logs-view" class="terminal-output"></pre>
+        <div class="btn-row">
+          <button id="btn-refresh-logs" class="btn-secondary">刷新日志</button>
+          <button id="btn-copy-logs" class="btn-primary">复制日志</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" hidden></div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

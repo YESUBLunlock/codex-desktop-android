@@ -25,7 +25,14 @@
         <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="smsto" /></intent>
     </queries>
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <application android:label="@string/codex_name" android:icon="@drawable/codex_icon" android:roundIcon="@drawable/codex_icon" android:allowBackup="false" android:extractNativeLibs="true" tools:replace="android:label,android:icon,android:roundIcon">
+    <application
+        android:label="@string/codex_name"
+        android:icon="@drawable/codex_icon"
+        android:roundIcon="@drawable/codex_icon"
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        tools:replace="android:label,android:icon,android:roundIcon">
         <provider android:name=".CodexDocumentsProvider" android:authorities="${applicationId}.documents"
             android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
@@ -33,7 +40,6 @@
         <provider android:name=".CodexApkProvider" android:authorities="${applicationId}.apk"
             android:exported="false" android:grantUriPermissions="true" />
         <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
-        <activity android:name="com.termux.x11.MainActivity" tools:node="remove" />
         <activity android:name="com.ai.codex.phone.PhoneSettingsActivity" android:exported="false" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
         <receiver android:name="com.ai.codex.phone.PhoneStopReceiver" android:exported="false" />
         <activity android:name="com.ai.codex.DeviceCapabilitiesActivity" android:exported="false" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
@@ -42,15 +48,13 @@
         <activity android:name="com.ai.codex.CodexAndroidPermissionActivity" android:exported="false" android:label="Codex Android 权限" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" />
         <service android:name="com.ai.codex.phone.a11y.PhoneA11yService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="Codex Android 控制">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/phone_accessibility_service" />
+            <meta-data android:name="android.accessibilityservice.AccessibilityService" android:resource="@xml/phone_accessibility_service" />
         </service>
         <activity android:name=".picker.NativePickerActivity" android:exported="false"
             android:theme="@style/PickerWindowTheme" android:windowSoftInputMode="adjustResize|stateAlwaysHidden" />
-        <activity android:name="com.termux.x11.LoriePreferences" android:label="@string/lorie_pref_main" />
-        <service android:name="com.termux.x11.utils.KeyInterceptor" android:label="@string/codex_key_interceptor" tools:replace="android:label" />
         <activity android:name="com.ai.codex.CodexActivity" android:exported="true" android:launchMode="singleTask" android:theme="@style/Theme.AppCompat.DayNight.NoActionBar"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
-            android:resizeableActivity="true" android:windowSoftInputMode="stateHidden|adjustNothing">
+            android:resizeableActivity="true" android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -60,8 +64,8 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/codex_shortcuts" />
         </activity>
-        <service android:name="com.termux.x11.CodexRuntimeService" android:process=":runtime" android:exported="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Local Linux desktop workspace and active user tasks" />
+        <service android:name="com.ai.codex.CodexNativeService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Native local Codex app-server and workspace runtime" />
         </service>
         <activity android:name=".phone.background.BackgroundProbeActivity"
             android:exported="true" android:permission="android.permission.INJECT_EVENTS"

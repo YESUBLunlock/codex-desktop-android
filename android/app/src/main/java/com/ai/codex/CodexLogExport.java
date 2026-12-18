@@ -29,17 +29,15 @@ public final class CodexLogExport {
         }
         String name = "codex-logs-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + "-" + UUID.randomUUID().toString().substring(0, 8) + ".zip";
         Path target = folder.resolve(name), temporary = folder.resolve("." + name + ".partial");
-        StringBuilder notes = new StringBuilder("Codex diagnostics. Each source is limited to its last 2 MiB.\nKnown credential patterns are redacted; inspect before sharing.\n");
+        StringBuilder notes = new StringBuilder("Codex native mobile diagnostics. Each source is limited to its last 2 MiB.\nKnown credential patterns are redacted; inspect before sharing.\n");
         try {
             try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(temporary, StandardOpenOption.CREATE_NEW))) {
                 JSONObject device = new JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
                     .put("android", Build.VERSION.RELEASE).put("api", Build.VERSION.SDK_INT).put("abi", Arrays.toString(Build.SUPPORTED_ABIS))
-                    .put("kernel", System.getProperty("os.version")).put("graphicsRequested", CodexGraphics.mode(context))
+                    .put("kernel", System.getProperty("os.version")).put("runtimeMode", "native-mobile-webview")
                     .put("versionName", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName)
                     .put("versionCode", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode());
                 entry(zip, "device.json", device.toString(2));
-                com.termux.x11.InputRecoveryDiagnostics.initialize(context);
-                entry(zip, "desktop-input-events.json", com.termux.x11.InputRecoveryDiagnostics.snapshot());
                 for (String file : new String[]{"runtime.log", "last-startup-error.txt", "termux-runtime-installed.json", "shared-storage-status.json",
                         "session-cleanup-status.json", "upgrade-cleanup-status.json"})
                     collect(zip, context.getFilesDir().toPath().resolve(file), file, notes);
@@ -49,11 +47,6 @@ public final class CodexLogExport {
                 } catch (Exception error) {
                     notes.append("Phone visual events unavailable: ").append(error.getClass().getSimpleName()).append('\n');
                 }
-                try {
-                    Path state = CodexStoragePaths.guestHome(context).resolve(".local/state");
-                    for (String file : new String[]{"codex-ime.log", "codex-wm.log", "codex-dialogs.log", "codex-gpu-probe.log", "codex-graphics.json"})
-                        collect(zip, state.resolve(file), "guest/" + file, notes);
-                } catch (Exception error) { notes.append("Guest logs unavailable: ").append(error.getMessage()).append('\n'); }
                 Path capture = Files.createTempFile(context.getCacheDir().toPath(), "codex-logcat-", ".txt");
                 try {
                     Process process = new ProcessBuilder("/system/bin/logcat", "-d", "--uid=" + android.os.Process.myUid(), "-v", "threadtime", "-t", "1500")

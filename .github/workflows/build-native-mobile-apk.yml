@@ -1,0 +1,124 @@
+name: Build Native Mobile APK (De-virtualized)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (e.g. v1.0.0-native-mobile); leave blank for auto tag'
+        type: string
+        required: false
+      publish_release:
+        description: 'Publish GitHub Release with the built APK'
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'runtime/termux/**'
+      - 'tools/termux/**'
+      - '.github/workflows/build-native-mobile-apk.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: native-mobile-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  build-native-apk:
+    name: Build de-virtualized native mobile APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Ensure Android NDK & CMake are installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37" \
+            "build-tools;35.0.0" \
+            "ndk;29.0.14206865" \
+            "cmake;3.22.1"
+
+      - name: Cache Termux deb packages
+        uses: actions/cache@v4
+        with:
+          path: work/termux-cache
+          key: termux-debs-${{ hashFiles('runtime/termux/packages.lock.json') }}
+
+      - name: Acquire and package pinned native Termux runtime
+        run: |
+          python3 -B tools/termux/download_runtime.py \
+            --lock runtime/termux/packages.lock.json \
+            --cache work/termux-cache
+          python3 -B tools/termux/package_runtime.py \
+            --lock runtime/termux/packages.lock.json \
+            --cache work/termux-cache \
+            --output work/termux-assets
+
+      - name: Configure optional signing keystore
+        env:
+          CODEX_KEYSTORE_BASE64: ${{ secrets.CODEX_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -n "${CODEX_KEYSTORE_BASE64:-}" ]]; then
+            printf '%s' "$CODEX_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/codex-release.keystore"
+            echo "CODEX_SIGNING_KEYSTORE=$RUNNER_TEMP/codex-release.keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build de-virtualized native mobile APK
+        env:
+          CODEX_SIGNING_STORE_PASSWORD: ${{ secrets.CODEX_SIGNING_STORE_PASSWORD || 'android' }}
+          CODEX_SIGNING_KEY_ALIAS: ${{ secrets.CODEX_SIGNING_KEY_ALIAS || 'androiddebugkey' }}
+          CODEX_SIGNING_KEY_PASSWORD: ${{ secrets.CODEX_SIGNING_KEY_PASSWORD || 'android' }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew --no-daemon :app:assembleDebug \
+            -PcodexTermuxAssets="$GITHUB_WORKSPACE/work/termux-assets"
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/codex-native-mobile.apk
+          (cd dist && sha256sum codex-native-mobile.apk > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/codex-release.keystore"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-native-mobile-apk
+          path: |
+            dist/codex-native-mobile.apk
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          TAG="${INPUT_TAG:-v1.0.0-native-mobile-$(date +%Y%m%d%H%M)}"
+          gh release create "$TAG" \
+            dist/codex-native-mobile.apk \
+            dist/SHA256SUMS.txt \
+            --title "Codex Native Mobile $TAG" \
+            --notes "De-virtualized native Android mobile build of Codex (no PRoot, no Debian rootfs, no Termux:X11, no Mesa, no Electron). Runs native Termux codex app-server directly with a mobile-first Android WebView UI." \
+            --latest
