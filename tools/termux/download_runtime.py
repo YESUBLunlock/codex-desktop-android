@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+import time
 import urllib.parse
 import urllib.request
 
@@ -24,24 +25,31 @@ def acquire(lock_path, destination):
         target = destination / (expected + '.deb')
         if target.is_file() and target.stat().st_size == int(row['Size']) and hashlib.sha256(target.read_bytes()).hexdigest() == expected:
             return
-        temporary = target.with_suffix('.partial')
-        request = urllib.request.Request(lock['source'] + '/' + relative, headers={'User-Agent': 'Codex-Android/1'})
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with urllib.request.urlopen(request, timeout=90) as response, temporary.open('wb') as output:
-                while block := response.read(1024 * 1024):
-                    size += len(block)
-                    if size > int(row['Size']):
-                        raise ValueError('Termux package exceeds its locked size')
-                    digest.update(block)
-                    output.write(block)
-            if size != int(row['Size']) or digest.hexdigest() != expected:
-                raise ValueError('Termux package checksum differs: ' + row['Package'])
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
-        print('Verified ' + row['Package'] + ' ' + row['Version'], flush=True)
+        last_error = None
+        for attempt in range(4):
+            temporary = target.with_suffix(f'.partial.{attempt}')
+            request = urllib.request.Request(lock['source'] + '/' + relative, headers={'User-Agent': 'Codex-Android/1'})
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                with urllib.request.urlopen(request, timeout=90) as response, temporary.open('wb') as output:
+                    while block := response.read(262144):
+                        size += len(block)
+                        if size > int(row['Size']):
+                            raise ValueError('Termux package exceeds its locked size')
+                        digest.update(block)
+                        output.write(block)
+                if size != int(row['Size']) or digest.hexdigest() != expected:
+                    raise ValueError(f"Termux package checksum differs: {row['Package']} (got {size}/{row['Size']} bytes)")
+                temporary.replace(target)
+                print('Verified ' + row['Package'] + ' ' + row['Version'], flush=True)
+                return
+            except Exception as err:
+                last_error = err
+                temporary.unlink(missing_ok=True)
+                if attempt < 3:
+                    time.sleep(1.5 * (attempt + 1))
+        raise last_error
 
     with ThreadPoolExecutor(max_workers=4) as workers:
         list(workers.map(download, lock['packages']))

@@ -81,30 +81,30 @@
     },
     {
       "Package": "codex",
-      "Version": "0.177.3",
+      "Version": "0.178.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/codex/codex_0.177.3_aarch64.deb",
-      "Size": "87778164",
-      "SHA256": "8581583a3191327e6a958877dd3384165cc00cd9f62dc9a2bdedf56f3e78a76f",
+      "Filename": "pool/main/c/codex/codex_0.178.0-1_aarch64.deb",
+      "Size": "89769872",
+      "SHA256": "3e6524e7c7530e694c56a07b344dce9da072c0c3bd847f7969478d81751b042a",
       "Depends": "git, libc++, openssl"
     },
     {
       "Package": "coreutils",
-      "Version": "9.12",
+      "Version": "9.12-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/coreutils/coreutils_9.12_aarch64.deb",
-      "Size": "824156",
-      "SHA256": "bedfe9e57f6867232e8f5fee947efa23be20332c57e92d843b3ea155545d6b8b",
-      "Depends": "libandroid-selinux, libandroid-support, libgmp, libiconv, openssl (>= 1:3.5.0-1)"
+      "Filename": "pool/main/c/coreutils/coreutils_9.12-1_aarch64.deb",
+      "Size": "826068",
+      "SHA256": "1ea5ec10c723e55e791a519b0b46a295c22b3cd37939ebedb2352a27f439f522",
+      "Depends": "libandroid-selinux, libandroid-support, libgmp, libiconv, openssl (>= 1:4.1.1)"
     },
     {
       "Package": "curl",
-      "Version": "8.23.0",
+      "Version": "8.24.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/c/curl/curl_8.23.0_aarch64.deb",
-      "Size": "246160",
-      "SHA256": "e57a9975a828eb48790bec0da950795af165aa714f6a33d266c45a4e2898aa85",
-      "Depends": "libcurl (= 8.23.0)"
+      "Filename": "pool/main/c/curl/curl_8.24.0-1_aarch64.deb",
+      "Size": "248024",
+      "SHA256": "cce9ea69a61eef29e6343200f40a85d1a2192f7f62022a5327e21c03f79fe2c2",
+      "Depends": "libcurl (= 8.24.0-1)"
     },
     {
       "Package": "dash",
@@ -171,20 +171,20 @@
     },
     {
       "Package": "git",
-      "Version": "2.56.1-1",
+      "Version": "2.56.1-2",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/git/git_2.56.1-1_aarch64.deb",
-      "Size": "4559604",
-      "SHA256": "511a3bc1ea4798601cfe486a72fb92c05b02554a8934d8aac9f541563d3c4f56",
+      "Filename": "pool/main/g/git/git_2.56.1-2_aarch64.deb",
+      "Size": "4550084",
+      "SHA256": "56ffa6bdaefded94efe076bfa3957c3bc188f812e11a6738546f4a0114a1236f",
       "Depends": "libcurl, libexpat, libiconv, less, openssl, pcre2, zlib"
     },
     {
       "Package": "gpgv",
-      "Version": "2.5.24",
+      "Version": "2.5.25",
       "Architecture": "aarch64",
-      "Filename": "pool/main/g/gpgv/gpgv_2.5.24_aarch64.deb",
-      "Size": "196552",
-      "SHA256": "9db7753c851ab12f916313178fca032b2ab4e475a4bc7c118ed9ee611c0a419f",
+      "Filename": "pool/main/g/gpgv/gpgv_2.5.25_aarch64.deb",
+      "Size": "197452",
+      "SHA256": "c95dcc53b903aeb6c99423cc91482379aa82062ced1932f70691f0455818cb6b",
       "Depends": "libassuan, libbz2, libgcrypt, libgpg-error, libnpth, zlib"
     },
     {
@@ -297,21 +297,21 @@
     },
     {
       "Package": "libcrypt",
-      "Version": "0.2-6",
+      "Version": "0.2-7",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libc/libcrypt/libcrypt_0.2-6_aarch64.deb",
-      "Size": "8880",
-      "SHA256": "6c283eed576b98cc3568f99638156f8588f77d979579d03bef8683d6eb8601e1",
-      "Depends": "openssl"
+      "Filename": "pool/main/libc/libcrypt/libcrypt_0.2-7_aarch64.deb",
+      "Size": "8900",
+      "SHA256": "7b682171428cf10544313500367f918a02234b1647150db4358846640f1c1e0c",
+      "Depends": "openssl (>= 1:4.1.1)"
     },
     {
       "Package": "libcurl",
-      "Version": "8.23.0",
+      "Version": "8.24.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libc/libcurl/libcurl_8.23.0_aarch64.deb",
-      "Size": "1043340",
-      "SHA256": "2011bb9709261bb3d5ecaa6672faa333be14cf48ad4af37031e3e365309557ac",
-      "Depends": "libnghttp2, libnghttp3, libngtcp2, libssh2, openssl (>= 1:3.2.1-1), zlib"
+      "Filename": "pool/main/libc/libcurl/libcurl_8.24.0-1_aarch64.deb",
+      "Size": "1057284",
+      "SHA256": "b3c1eda3d9a32abeb81086e795cddfb61d97158d3fa167b894718922e29179e0",
+      "Depends": "libnghttp2, libnghttp3, libngtcp2 (>= 1.26.0-1), libssh2, openssl (>= 1:4.1.1), zlib, zstd"
     },
     {
       "Package": "libevent",
@@ -342,11 +342,11 @@
     },
     {
       "Package": "libgcrypt",
-      "Version": "1.12.4",
+      "Version": "1.12.5",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libg/libgcrypt/libgcrypt_1.12.4_aarch64.deb",
-      "Size": "513340",
-      "SHA256": "806d8ae1e2b6d41037b94e95736f9709672cac052b133241fa9a18f70e7c432e",
+      "Filename": "pool/main/libg/libgcrypt/libgcrypt_1.12.5_aarch64.deb",
+      "Size": "515120",
+      "SHA256": "19dee7e1f3ca311bdda80a5c2ef01feaeb2b081046a1f840df976200f56bba23",
       "Depends": "libgpg-error"
     },
     {
@@ -468,12 +468,12 @@
     },
     {
       "Package": "libngtcp2",
-      "Version": "1.26.0",
+      "Version": "1.26.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0_aarch64.deb",
-      "Size": "175116",
-      "SHA256": "8225ecde58104ef5aa234fa54a1bea5051a8a9ef2937e5ba996b3e8dda68c8eb",
-      "Depends": "openssl"
+      "Filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0-1_aarch64.deb",
+      "Size": "175100",
+      "SHA256": "b6323bea0e0c758092ebfda42fca02da224acd36ac220f50b3a8403a4624b705",
+      "Depends": "openssl (>= 1:4.1.1)"
     },
     {
       "Package": "libnpth",
@@ -495,21 +495,21 @@
     },
     {
       "Package": "libsqlite",
-      "Version": "3.54.1-2",
+      "Version": "3.55.0",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
-      "Size": "679588",
-      "SHA256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c",
+      "Filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+      "Size": "691112",
+      "SHA256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a",
       "Depends": "zlib"
     },
     {
       "Package": "libssh2",
-      "Version": "1.11.1-2",
+      "Version": "1.11.1-3",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libs/libssh2/libssh2_1.11.1-2_aarch64.deb",
-      "Size": "219220",
-      "SHA256": "1add4e0a926b848814e7e2f1817ea28b123c54cabd5bbc4e5cfd65291cbad84e",
-      "Depends": "openssl, zlib"
+      "Filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
+      "Size": "219300",
+      "SHA256": "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8",
+      "Depends": "openssl (>= 1:4.1.1), zlib"
     },
     {
       "Package": "libtasn1",
@@ -522,12 +522,12 @@
     },
     {
       "Package": "libunbound",
-      "Version": "1.26.2",
+      "Version": "1.26.3-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/libu/libunbound/libunbound_1.26.2_aarch64.deb",
-      "Size": "388384",
-      "SHA256": "0eb26a2c0a3f4c80cf11350b4dee4f53f1d154b58bf76555ee13255213178571",
-      "Depends": "libevent, libnghttp2, libngtcp2, openssl, resolv-conf"
+      "Filename": "pool/main/libu/libunbound/libunbound_1.26.3-1_aarch64.deb",
+      "Size": "387712",
+      "SHA256": "6fd0741aa74f98c2e78fb9bca1863ff8d91697b1eb7d3f433ea2abf0e0800aad",
+      "Depends": "libevent, libnghttp2, libngtcp2 (>= 1.26.0-1), openssl (>= 1:4.1.1), resolv-conf"
     },
     {
       "Package": "libunistring",
@@ -558,11 +558,11 @@
     },
     {
       "Package": "nodejs-lts",
-      "Version": "24.23.0",
+      "Version": "24.24.0-1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/n/nodejs-lts/nodejs-lts_24.23.0_aarch64.deb",
-      "Size": "10026208",
-      "SHA256": "28e23c835d723a70b75cfd3d530b4e4231c0e53c6d2ffa6426f77d0d9cb19b64",
+      "Filename": "pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_aarch64.deb",
+      "Size": "10026388",
+      "SHA256": "b7c171b8f490714933be33d522877fd933c49383e75646bb362019b2154a8678",
       "Depends": "libc++, openssl, c-ares, libicu, libsqlite, zlib"
     },
     {
@@ -576,12 +576,12 @@
     },
     {
       "Package": "openssl",
-      "Version": "1:3.6.5",
+      "Version": "1:4.1.1",
       "Architecture": "aarch64",
-      "Filename": "pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb",
-      "Size": "2482764",
-      "SHA256": "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b",
-      "Depends": "ca-certificates, zlib"
+      "Filename": "pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+      "Size": "2540828",
+      "SHA256": "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368",
+      "Depends": "ca-certificates, openssl3, zlib"
     },
     {
       "Package": "p11-kit",
@@ -594,11 +594,11 @@
     },
     {
       "Package": "pcre2",
-      "Version": "10.49",
+      "Version": "10.50",
       "Architecture": "aarch64",
-      "Filename": "pool/main/p/pcre2/pcre2_10.49_aarch64.deb",
-      "Size": "1001320",
-      "SHA256": "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724",
+      "Filename": "pool/main/p/pcre2/pcre2_10.50_aarch64.deb",
+      "Size": "1096116",
+      "SHA256": "969ac071b689f7b18aff3443270be8ad87d10c55378de7d0acae86399fb292ee",
       "Depends": ""
     },
     {
@@ -621,29 +621,29 @@
     },
     {
       "Package": "python",
-      "Version": "3.14.10-2",
+      "Version": "3.14.10-3",
       "Architecture": "aarch64",
-      "Filename": "pool/main/p/python/python_3.14.10-2_aarch64.deb",
-      "Size": "4891796",
-      "SHA256": "3564566fe6a74a2c3ddfb4787884f31ec3788fbb7d42b54fa6364be80a3a7b61",
-      "Depends": "gdbm, libandroid-posix-semaphore, libandroid-support, libbz2, libcrypt, libexpat, libffi, liblzma, libsqlite, ncurses, ncurses-ui-libs, openssl, readline, zlib, zstd"
+      "Filename": "pool/main/p/python/python_3.14.10-3_aarch64.deb",
+      "Size": "4890620",
+      "SHA256": "ecf63afa6691dd41f7438caa6ca1aea3ec1e45b385c22ef8c2f8d54a074300b8",
+      "Depends": "gdbm, libandroid-posix-semaphore, libandroid-support, libbz2, libcrypt, libexpat, libffi, liblzma, libsqlite, ncurses, ncurses-ui-libs, openssl (>= 1:4.1.1), readline, zlib, zstd"
     },
     {
       "Package": "python-ensurepip-wheels",
-      "Version": "3.14.10-2",
+      "Version": "3.14.10-3",
       "Architecture": "all",
-      "Filename": "pool/main/p/python-ensurepip-wheels/python-ensurepip-wheels_3.14.10-2_all.deb",
-      "Size": "1741044",
-      "SHA256": "4ad6fd69b59a48c6c811cb5df40ba352aa693e4e7668484d6af66cdd921ac84b",
-      "Depends": "python (= 3.14.10-2)"
+      "Filename": "pool/main/p/python-ensurepip-wheels/python-ensurepip-wheels_3.14.10-3_all.deb",
+      "Size": "1741040",
+      "SHA256": "97207b6ca2a5789d1b6a2a14abd08b50610c594cd87c2619a9426ed5ba557327",
+      "Depends": "python (= 3.14.10-3)"
     },
     {
       "Package": "python-pip",
-      "Version": "26.3-1",
+      "Version": "26.3.1",
       "Architecture": "all",
-      "Filename": "pool/main/p/python-pip/python-pip_26.3-1_all.deb",
-      "Size": "1122184",
-      "SHA256": "c4ab1dd91a08ea7c9180be530bda56c57cfdf1ac17f6576c948224a5dc8806dc",
+      "Filename": "pool/main/p/python-pip/python-pip_26.3.1_all.deb",
+      "Size": "1121928",
+      "SHA256": "40eeca91859b0ebf3ba7d578f1c78fb8439d03d0238eeeb3b9a7a98c672c3a46",
       "Depends": "ca-certificates, python (>= 3.11.1-1)"
     },
     {
