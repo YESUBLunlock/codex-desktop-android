@@ -104,11 +104,13 @@ jobs:
             -PcodexWebviewAssets="$GITHUB_WORKSPACE/work/webview-assets"
           cd "$GITHUB_WORKSPACE"
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/codex-native-mobile.apk
-          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
-          if [[ -n "$APKSIGNER" ]]; then
-            "$APKSIGNER" verify --verbose --print-certs dist/codex-native-mobile.apk
-          fi
+          BUILD_TOOLS_DIR="$(dirname "$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1)")"
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          "$ZIPALIGN" -f -p 4 android/app/build/outputs/apk/debug/app-debug.apk dist/aligned.apk
+          "$APKSIGNER" sign             --v1-signing-enabled true             --v2-signing-enabled true             --v3-signing-enabled true             --ks "$CODEX_SIGNING_KEYSTORE"             --ks-key-alias "$CODEX_SIGNING_KEY_ALIAS"             --ks-pass "pass:$CODEX_SIGNING_STORE_PASSWORD"             --key-pass "pass:$CODEX_SIGNING_KEY_PASSWORD"             --out dist/codex-native-mobile.apk             dist/aligned.apk
+          rm -f dist/aligned.apk dist/codex-native-mobile.apk.idsig
+          "$APKSIGNER" verify --verbose --print-certs --min-sdk-version 21 dist/codex-native-mobile.apk
           (cd dist && sha256sum codex-native-mobile.apk > SHA256SUMS.txt)
           ls -lh dist/
 
