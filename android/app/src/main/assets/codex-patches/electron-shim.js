@@ -494,6 +494,125 @@
       markFirstContentVisible() {}
     }
 
+    // The desktop renderer calls methods on the returned RPC capability, not
+    // on the account/login/start JSON result. Keep that capability alive until
+    // the app-server completes or cancels the matching login.
+    let activeLogin = null;
+    class ChatGptLoginSession extends RpcTarget {
+      #loginId = null;
+      #finished = false;
+      #listener = null;
+      #timer = null;
+      #completion;
+      #start;
+      #resolve;
+      #reject;
+      #finishError;
+
+      constructor(params) {
+        super();
+        this.#completion = new Promise((resolve, reject) => {
+          this.#resolve = resolve;
+          this.#reject = reject;
+        });
+        this.#completion.catch(() => {});
+        if (activeLogin) {
+          const error = new Error('A ChatGPT login is already in progress');
+          this.#finish(error);
+          this.#start = Promise.reject(error);
+        } else {
+          activeLogin = this;
+          this.#start = this.#begin(params);
+        }
+        this.#start.catch(() => {});
+      }
+      async #begin(params) {
+        const early = new Map();
+        this.#listener = {
+          methods: ['account/login/completed'],
+          listener: ({ params: event }) => {
+            if (typeof event.loginId !== 'string') return;
+            if (this.#loginId === null) {
+              early.set(event.loginId, event);
+            } else if (event.loginId === this.#loginId) {
+              this.#complete(event);
+            }
+          },
+        };
+        managerNotifListeners.add(this.#listener);
+        try {
+          const res = await requestJsonRpc('account/login/start', params);
+          if (typeof res?.loginId === 'string' && res.loginId) this.#loginId = res.loginId;
+          if (this.#finished) {
+            await this.#cancelOnServer();
+            throw this.#finishError;
+          }
+          if (res?.type !== params.type || !this.#loginId) {
+            throw new Error('Unexpected response to account/login/start');
+          }
+          let details;
+          if (params.type === 'chatgpt') {
+            if (typeof res.authUrl !== 'string' || !res.authUrl) throw new Error('Missing sign-in URL');
+            details = { authUrl: res.authUrl };
+          } else {
+            if (typeof res.verificationUrl !== 'string' || !res.verificationUrl ||
+                typeof res.userCode !== 'string' || !res.userCode) {
+              throw new Error('Missing device verification URL or code');
+            }
+            details = { verificationUrl: res.verificationUrl, userCode: res.userCode };
+          }
+          const event = early.get(this.#loginId);
+          early.clear();
+          if (event) this.#complete(event);
+          else this.#timer = setTimeout(() => {
+            this.#finish(new Error('Sign-in timed out. Start a new sign-in to try again.'));
+            this.#cancelOnServer();
+          }, 20 * 60 * 1000);
+          return { loginId: this.#loginId, ...details };
+        } catch (error) {
+          if (!this.#finished) {
+            this.#finish(error);
+            this.#cancelOnServer();
+          }
+          throw error;
+        } finally {
+          if (this.#finished && activeLogin === this) activeLogin = null;
+        }
+      }
+      #complete(event) {
+        const { success, error, onboardingEntrypoint } = event;
+        this.#finish(null, { success, error, ...(onboardingEntrypoint == null ? {} : { onboardingEntrypoint }) });
+      }
+      #finish(error, result, release = true) {
+        this.#finished = true;
+        this.#finishError = error;
+        clearTimeout(this.#timer);
+        if (this.#listener) managerNotifListeners.delete(this.#listener);
+        if (release && activeLogin === this) activeLogin = null;
+        if (error) this.#reject(error);
+        else this.#resolve(result);
+      }
+      #cancelOnServer() {
+        if (this.#loginId) {
+          return requestJsonRpc('account/login/cancel', { loginId: this.#loginId }).catch(() => {});
+        }
+      }
+      getStartResult() { return this.#start; }
+      waitForCompletion() { return this.#completion; }
+      cancel() {
+        if (this.#finished) return;
+        const error = new Error('Sign-in was cancelled');
+        error.name = 'AbortError';
+        this.#finish(error, undefined, false);
+        if (this.#loginId) {
+          return this.#cancelOnServer().finally(() => {
+            if (activeLogin === this) activeLogin = null;
+          });
+        }
+      }
+      [Symbol.dispose]() { this.cancel(); }
+    }
+
     class AccountClient extends RpcTarget {
       constructor(hostId) {
         super();
@@ -516,29 +635,36 @@
       async logout() {
         try { await requestJsonRpc('account/logout', {}); } catch {}
       }
-      async createChatGptLoginSession() {
-        const res = await requestJsonRpc('account/login/start', { type: 'chatgpt' });
-        if (res && res.authUrl && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
-          window.CodexAndroid.openExternalUrl(res.authUrl);
+      createChatGptLoginSession(options = {}) {
+        const params = { type: 'chatgpt' };
+        if (options.useStreamlinedLogin === true) params.codexStreamlinedLogin = true;
+        if (options.useHostedLoginSuccessPage === true) {
+          params.useHostedLoginSuccessPage = true;
+          if (options.appBrand === 'chatgpt') params.appBrand = 'chatgpt';
         }
-        return res;
+        // The renderer opens the system browser after it receives authUrl.
+        return new ChatGptLoginSession(params);
       }
-      async createChatGptDeviceCodeLoginSession() {
-        return await requestJsonRpc('account/login/start', { type: 'chatgptDeviceCode' });
+      createChatGptDeviceCodeLoginSession() {
+        return new ChatGptLoginSession({ type: 'chatgptDeviceCode' });
       }
       async createGatewayOAuthLoginSession() { return null; }
       subscribeAuthStatus(cb) {
-        if (typeof cb === 'function') {
-          Promise.resolve().then(async () => {
-            try {
-              const r = await requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false });
-              cb({ authMethod: r ? r.authMethod : null, requiresOpenaiAuth: r ? !!r.requiresOpenaiAuth : true });
-            } catch {
-              try { cb({ authMethod: null, requiresOpenaiAuth: true }); } catch {}
+        const notify = (status) => Promise.resolve().then(() => cb(status)).catch(() => {});
+        const entry = {
+          methods: ['account/updated'],
+          listener: ({ params }) => notify({ authMethod: params.authMode ?? null }),
+        };
+        managerNotifListeners.add(entry);
+        requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false })
+          .then((r) => {
+            if (managerNotifListeners.has(entry)) {
+              return notify({ authMethod: r?.authMethod ?? null, requiresOpenaiAuth: r?.requiresOpenaiAuth ?? true });
             }
+          }, () => {
+            if (managerNotifListeners.has(entry)) return notify({ authMethod: null, requiresOpenaiAuth: true });
           });
-        }
-        return new DisposableHandle();
+        return new DisposableHandle(() => managerNotifListeners.delete(entry));
       }
       async readConfigValues(params) {
         try {

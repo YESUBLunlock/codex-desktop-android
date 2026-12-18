@@ -1,0 +1,144 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { MessageChannel } = require('node:worker_threads');
+const vm = require('node:vm');
+const { test } = require('node:test');
+
+const assets = resolve(__dirname, '../android/app/src/main/assets/codex-patches');
+function startBridge(t) {
+  const callbacks = new Map();
+  const timers = new Set();
+  let socket;
+  const requests = [];
+  const location = { protocol: 'http:', host: '127.0.0.1:8888', origin: 'http://127.0.0.1:8888', search: '' };
+  class WebSocket {
+    static OPEN = 1;
+    constructor() { socket = this; this.readyState = WebSocket.OPEN; }
+    send(line) { requests.push(JSON.parse(line)); }
+  }
+  const ctx = vm.createContext({
+    console: { error() {} }, location, URL, URLSearchParams, WebSocket, Symbol, Date,
+    MessageEvent, Headers, Request, Response, Blob, FormData, AbortController, TextEncoder, TextDecoder, ReadableStream, WritableStream,
+    performance, screen: {}, document: { documentElement: { dataset: {} } },
+    localStorage: { getItem() { return null; } },
+    MutationObserver: class { observe() {} },
+    addEventListener(type, cb) { callbacks.set(type, cb); },
+    dispatchEvent() {},
+    setTimeout(cb, ms) {
+      const timer = setTimeout(() => { timers.delete(timer); cb(); }, ms);
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout(timer) { timers.delete(timer); clearTimeout(timer); },
+  });
+  vm.runInContext('window = globalThis', ctx);
+  for (const file of ['capnweb-host.js', 'electron-shim.js']) {
+    vm.runInContext(readFileSync(resolve(assets, file), 'utf8'), ctx, { filename: file });
+  }
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => {
+    port1.close();
+    port2.close();
+    for (const timer of timers) clearTimeout(timer);
+  });
+  // Node delivers structured clones in the host realm; WebView delivers
+  // them in the receiving JavaScript realm. Match that for JSON-only fixtures.
+  const inRealm = vm.runInContext('json => ({ data: JSON.parse(json) })', ctx);
+  function wrapPort(port) {
+    return {
+      start: () => port.start(),
+      close: () => port.close(),
+      postMessage: (value) => port.postMessage(value),
+      addEventListener: (type, callback) => port.addEventListener(
+        type, (event) => callback(type === 'message' ? inRealm(JSON.stringify(event.data)) : event)),
+    };
+  }
+  ctx.port = wrapPort(port1);
+  vm.runInContext('renderer = __CodexCapnWeb.newMessagePortRpcSession(port)', ctx);
+  ctx.dispatchHandshake = callbacks.get('message');
+  ctx.hostPort = wrapPort(port2);
+  vm.runInContext('dispatchHandshake({source: window, data: {type: "connect-app-host", port: hostPort}})', ctx);
+  vm.runInContext('account = renderer.services.appServerManagers.openAccount("local")', ctx);
+  function login(method, options) {
+    const stub = vm.runInContext(
+      `account[${JSON.stringify(method)}](${JSON.stringify(options) ?? ''})`, ctx);
+    function onStub(expression) {
+      ctx.currentStub = stub;
+      return vm.runInContext(`Promise.resolve(currentStub${expression})`, ctx);
+    }
+    return {
+      getStartResult: () => onStub('.getStartResult()'),
+      waitForCompletion: () => onStub('.waitForCompletion()'),
+      cancel: () => onStub('.cancel()'),
+      [Symbol.dispose]: () => onStub('[Symbol.dispose]()'),
+    };
+  }
+  const account = {
+    createChatGptLoginSession: (opts) => login('createChatGptLoginSession', opts),
+    createChatGptDeviceCodeLoginSession: () => login('createChatGptDeviceCodeLoginSession'),
+  };
+  function deliver(msg) { socket.onmessage({ data: JSON.stringify(msg) }); }
+  return {
+    account, deliver,
+    async take(method) {
+      for (let i = 0; i < 100; i++) {
+        const index = requests.findIndex((req) => req.method === method);
+        if (index !== -1) return requests.splice(index, 1)[0];
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      assert.fail('Did not receive ' + method);
+    },
+  };
+}
+
+test('browser sign-in exposes a pipelined RPC session and matches the completion ID', async (t) => {
+  const { account, take, deliver } = startBridge(t);
+  const session = account.createChatGptLoginSession({
+    useStreamlinedLogin: true, useHostedLoginSuccessPage: true, appBrand: 'chatgpt',
+  });
+  const start = session.getStartResult();
+  const req = await take('account/login/start');
+  assert.deepEqual(req.params, {
+    type: 'chatgpt', codexStreamlinedLogin: true, useHostedLoginSuccessPage: true, appBrand: 'chatgpt',
+  });
+  const authUrl = 'https://auth.openai.com/authorize';
+  deliver({ id: req.id, result: { type: 'chatgpt', loginId: 'browser-login', authUrl } });
+  assert.deepEqual({ ...await start }, { loginId: 'browser-login', authUrl });
+  const completion = session.waitForCompletion();
+  deliver({ method: 'account/login/completed', params: { loginId: 'unrelated', success: false } });
+  deliver({ method: 'account/login/completed', params: { loginId: 'browser-login', success: true, error: null } });
+  assert.deepEqual({ ...await completion }, { success: true, error: null });
+  session[Symbol.dispose]();
+});
+
+test('device code preserves the exact verification fields, even with an early completion', async (t) => {
+  const { account, take, deliver } = startBridge(t);
+  const session = account.createChatGptDeviceCodeLoginSession();
+  const start = session.getStartResult();
+  const req = await take('account/login/start');
+  assert.deepEqual(req.params, { type: 'chatgptDeviceCode' });
+  const details = { loginId: 'device-login', verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE' };
+  deliver({ method: 'account/login/completed', params: { loginId: details.loginId, success: false, error: 'Expired' } });
+  deliver({ id: req.id, result: { type: 'chatgptDeviceCode', ...details } });
+  assert.deepEqual({ ...await start }, details);
+  assert.deepEqual({ ...await session.waitForCompletion() }, { success: false, error: 'Expired' });
+});
+
+test('a cancellation before the start reply is forwarded once the login ID arrives', async (t) => {
+  const { account, take, deliver } = startBridge(t);
+  const session = account.createChatGptDeviceCodeLoginSession();
+  const start = assert.rejects(session.getStartResult(), /cancelled/);
+  const req = await take('account/login/start');
+  await session.cancel();
+  const second = account.createChatGptDeviceCodeLoginSession();
+  await assert.rejects(second.getStartResult(), /already in progress/);
+  deliver({ id: req.id, result: {
+    type: 'chatgptDeviceCode', loginId: 'to-cancel',
+    verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'TEST-CODE',
+  } });
+  const cancel = await take('account/login/cancel');
+  assert.deepEqual(cancel.params, { loginId: 'to-cancel' });
+  deliver({ id: cancel.id, result: { status: 'canceled' } });
+  await start;
+});
