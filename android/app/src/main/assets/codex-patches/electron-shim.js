@@ -7,11 +7,45 @@
   const PROJECTS_PATH = window.__CODEX_PROJECTS__ || '';
 
   const shimLog = [];
+  const lastErrors = [];
   window.__codexShimLog = shimLog;
   function record(kind, detail) {
     const entry = `[${new Date().toISOString().slice(11, 19)}] ${kind}: ${typeof detail === 'string' ? detail : JSON.stringify(detail).slice(0, 260)}`;
     shimLog.push(entry);
     if (shimLog.length > 200) shimLog.shift();
+  }
+  function captureError(err) {
+    const msg = err && (err.stack || err.message) ? String(err.stack || err.message) : String(err);
+    lastErrors.push(msg.slice(0, 400));
+    if (lastErrors.length > 8) lastErrors.shift();
+    record('ERR', msg);
+  }
+  window.addEventListener('error', (e) => captureError(e.error || e.message));
+  window.addEventListener('unhandledrejection', (e) => captureError(e.reason));
+  const origConsoleError = console.error;
+  console.error = function (...args) {
+    try {
+      const joined = args.map((a) => (a && a.stack ? a.stack : (typeof a === 'object' ? JSON.stringify(a) : String(a)))).join(' ');
+      if (joined && !joined.startsWith('Warning:')) captureError(joined);
+    } catch {}
+    return origConsoleError.apply(console, args);
+  };
+
+  // If official RootErrorBoundary ("ChatGPT hit a snag") ever appears, append the captured diagnostic under it (zero UI impact when healthy)
+  const errObserver = new MutationObserver(() => {
+    if (!lastErrors.length) return;
+    const h = Array.from(document.querySelectorAll('h1,h2,h3,p')).find((el) =>
+      el.textContent && el.textContent.includes('Something went wrong'));
+    if (h && !document.getElementById('codex-err-diag')) {
+      const pre = document.createElement('pre');
+      pre.id = 'codex-err-diag';
+      pre.style.cssText = 'margin:14px auto 0;max-width:92vw;padding:10px;border-radius:8px;background:rgba(127,127,127,.12);color:#888;font-size:11px;line-height:1.35;white-space:pre-wrap;word-break:break-word;text-align:left;max-height:32vh;overflow:auto;';
+      pre.textContent = lastErrors.slice(-3).join('\n---\n');
+      h.parentElement && h.parentElement.appendChild(pre);
+    }
+  });
+  if (document.documentElement) {
+    errObserver.observe(document.documentElement, { childList: true, subtree: true });
   }
 
   // ---- Mirror official preload.js document dataset bootstrap ----
@@ -29,7 +63,7 @@
   }
   applyDocAttrs(document.documentElement);
 
-  // ---- Dispatch host -> view message (matches preload.js codex_desktop:message-for-view) ----
+  // ---- Dispatch host -> view message ----
   function emitToView(payload) {
     try {
       window.dispatchEvent(new MessageEvent('message', {
@@ -45,8 +79,10 @@
   // ---- Local WebSocket connection to native codex app-server ----
   let ws = null;
   let wsOpen = false;
+  let nextRpcId = 100000;
   const outQueue = [];
   const inflightHostIds = new Map();
+  const pendingRpcPromises = new Map();
 
   function sendJsonRpc(obj) {
     const line = JSON.stringify(obj);
@@ -55,6 +91,20 @@
     } else {
       outQueue.push(line);
     }
+  }
+
+  function requestJsonRpc(method, params, explicitId) {
+    const id = explicitId !== undefined ? explicitId : (++nextRpcId);
+    return new Promise((resolve, reject) => {
+      pendingRpcPromises.set(id, { resolve, reject });
+      sendJsonRpc({ jsonrpc: '2.0', id, method, params: params !== undefined ? params : {} });
+      setTimeout(() => {
+        if (pendingRpcPromises.has(id)) {
+          pendingRpcPromises.delete(id);
+          reject(new Error('App-server request timed out: ' + method));
+        }
+      }, 30000);
+    });
   }
 
   function broadcastConnected() {
@@ -100,8 +150,13 @@
         return;
       }
 
-      // JSON-RPC 2.0 response -> mcp-response
       if (msg.id !== undefined && !msg.method) {
+        const pending = pendingRpcPromises.get(msg.id);
+        if (pending) {
+          pendingRpcPromises.delete(msg.id);
+          if (msg.error) pending.reject(Object.assign(new Error(msg.error.message || 'RPC error'), msg.error));
+          else pending.resolve(msg.result);
+        }
         const hostId = inflightHostIds.get(msg.id) || 'local';
         inflightHostIds.delete(msg.id);
         emitToView({
@@ -113,7 +168,6 @@
         return;
       }
 
-      // Server-initiated JSON-RPC request -> mcp-request
       if (msg.id !== undefined && msg.method) {
         emitToView({
           type: 'mcp-request',
@@ -123,7 +177,6 @@
         return;
       }
 
-      // Server notification -> mcp-notification
       if (msg.method) {
         emitToView({
           type: 'mcp-notification',
@@ -143,6 +196,8 @@
 
   // ---- Persisted Atom & Global State Store (localStorage-backed) ----
   const ATOM_PREFIX = 'codex_atom_v1:';
+  const GS_PREFIX = 'codex_gs_v1:';
+
   function getAtom(key) {
     try {
       const raw = localStorage.getItem(ATOM_PREFIX + key);
@@ -150,7 +205,35 @@
     } catch { return undefined; }
   }
   function setAtom(key, val) {
-    try { localStorage.setItem(ATOM_PREFIX + key, JSON.stringify(val)); } catch {}
+    try {
+      if (val === undefined) localStorage.removeItem(ATOM_PREFIX + key);
+      else localStorage.setItem(ATOM_PREFIX + key, JSON.stringify(val));
+    } catch {}
+  }
+  function getAllAtoms() {
+    const out = {};
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(ATOM_PREFIX)) {
+          const shortKey = k.slice(ATOM_PREFIX.length);
+          try { out[shortKey] = JSON.parse(localStorage.getItem(k)); } catch {}
+        }
+      }
+    } catch {}
+    return out;
+  }
+  function getGlobalState(key) {
+    try {
+      const raw = localStorage.getItem(GS_PREFIX + key);
+      return raw ? JSON.parse(raw) : undefined;
+    } catch { return undefined; }
+  }
+  function setGlobalState(key, val) {
+    try {
+      if (val === undefined) localStorage.removeItem(GS_PREFIX + key);
+      else localStorage.setItem(GS_PREFIX + key, JSON.stringify(val));
+    } catch {}
   }
 
   // ---- Proxy CORS-free fetch helper ----
@@ -203,20 +286,31 @@
     }
   }
 
-  // ---- Cap'n Web AppHost RPC Server (unblocks official initializeApp / host_services) ----
+  // ---- Cap'n Web AppHost RPC Server ----
   function createAppHostRpcTarget() {
     const Capn = window.__CodexCapnWeb;
     if (!Capn || !Capn.RpcTarget) return null;
     const { RpcTarget } = Capn;
 
+    class DisposableHandle extends RpcTarget {
+      constructor(onDispose) {
+        super();
+        this._onDispose = onDispose;
+      }
+      dispose() { if (this._onDispose) this._onDispose(); }
+      [Symbol.dispose]() { if (this._onDispose) this._onDispose(); }
+    }
+
     class TelemetryService extends RpcTarget {
       log() {}
       flush() {}
     }
+
     class StartupService extends RpcTarget {
       whenReady() { return null; }
-      getInitialSidebarBootstrap() { return null; }
+      isSentryEnabled() { return false; }
     }
+
     class ExecutionHostsService extends RpcTarget {
       getDefaultHost() {
         return { id: 'local', kind: 'local', display_name: 'Android' };
@@ -225,6 +319,12 @@
         return [{ id: 'local', kind: 'local', display_name: 'Android' }];
       }
     }
+
+    class ExecutionPathsService extends RpcTarget {
+      readHomeDirectory() { return HOME_PATH || '/'; }
+      readCodexHome() { return HOME_PATH ? (HOME_PATH + '/.codex') : '/.codex'; }
+    }
+
     class AppInfoService extends RpcTarget {
       get() {
         return {
@@ -237,6 +337,7 @@
         };
       }
     }
+
     class HttpFetchService extends RpcTarget {
       async fetch(requestId, opts) {
         try {
@@ -267,6 +368,7 @@
       }
       async cancel() {}
     }
+
     class DesktopWindowService extends RpcTarget {
       openLink(opts) {
         const url = opts && (opts.url || opts.href);
@@ -276,15 +378,19 @@
       }
       showDiff() {}
       openConfig() {}
+      setMode() {}
+      requestFocusState() { return { focused: true }; }
       setTitle() {}
       focus() {}
       minimize() {}
       maximize() {}
       close() {}
     }
+
     class DesktopApplicationService extends RpcTarget {
       openInMainWindow() {}
       showSettings() {}
+      setMenuBarEnabled() {}
       openBrowserInMainWindow(opts) {
         const url = opts && (opts.url || opts.href);
         if (url && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
@@ -292,6 +398,7 @@
         }
       }
     }
+
     class OpenInService extends RpcTarget {
       open(opts) {
         const url = typeof opts === 'string' ? opts : (opts && (opts.url || opts.target || opts.href));
@@ -299,8 +406,14 @@
           window.CodexAndroid.openExternalUrl(url);
         }
       }
+      setGlobalPreferredTarget() {}
     }
+
     class AppServerService extends RpcTarget {
+      async request(payload) {
+        const req = (payload && (payload.request || payload)) || {};
+        return await requestJsonRpc(req.method, req.params, req.id);
+      }
       async respond(payload) {
         const resp = payload && (payload.response || payload);
         if (resp && resp.id !== undefined) {
@@ -309,14 +422,7 @@
       }
       async abandon() {}
     }
-    class AppServerLifecycleService extends RpcTarget {
-      getStatus() { return { state: wsOpen ? 'connected' : 'connecting' }; }
-      async restart() {
-        if (window.CodexAndroid && window.CodexAndroid.restartBackend) {
-          window.CodexAndroid.restartBackend();
-        }
-      }
-    }
+
     class WorkspaceFilesService extends RpcTarget {
       async listDirectory(req) {
         const dirPath = (req && (req.path || req.directoryPath || req.root)) || PROJECTS_PATH || HOME_PATH;
@@ -328,54 +434,61 @@
           return { entries: [] };
         }
       }
-      async createTemporaryFile() { return null; }
-      async releaseTemporaryFile() {}
+      async findExistingPaths(req) {
+        const paths = (req && req.paths) || [];
+        return { existingPaths: paths };
+      }
     }
+
     class ProjectlessThreadsService extends RpcTarget {
       readWorkspaceRoot() { return PROJECTS_PATH || HOME_PATH || '/'; }
       createPaths() { return { workspaceRoot: PROJECTS_PATH || HOME_PATH || '/' }; }
     }
-    class GlobalStateService extends RpcTarget {
-      get(key) { return getAtom('gs:' + key); }
-      set(key, val) { setAtom('gs:' + key, val); }
-      async updateAndPersist(key, updater) {
-        const prev = getAtom('gs:' + key);
-        const next = typeof updater === 'function' ? updater(prev) : updater;
-        setAtom('gs:' + key, next);
-        return next;
+
+    // Matches Wbxh (read/write) + desktop atom persistence (subscribePersistedAtoms/updatePersistedAtom)
+    const atomSubscribers = new Set();
+    class ApplicationStateService extends RpcTarget {
+      read(key) {
+        return { value: getGlobalState(key) };
+      }
+      write(key, value) {
+        setGlobalState(key, value);
+        return { success: true };
+      }
+      subscribePersistedAtoms(callback) {
+        if (typeof callback === 'function') {
+          atomSubscribers.add(callback);
+          Promise.resolve().then(() => {
+            try {
+              callback({
+                state: getAllAtoms(),
+                canWritePrimaryWindowTabPersistence: true,
+              });
+            } catch (e) {
+              captureError(e);
+            }
+          });
+        }
+        return new DisposableHandle(() => {
+          if (typeof callback === 'function') atomSubscribers.delete(callback);
+        });
+      }
+      updatePersistedAtom(key, value, patch) {
+        const next = patch !== undefined ? patch : value;
+        setAtom(key, next);
+        return { success: true };
       }
     }
-    class SettingsService extends RpcTarget {
-      get() { return getAtom('settings') || {}; }
-      set(val) { setAtom('settings', val || {}); }
-      subscribe() { return null; }
-    }
-    class ApplicationStateService extends RpcTarget {
-      get() { return {}; }
-      subscribe() { return null; }
-    }
+
     class RendererLifecycleService extends RpcTarget {
+      ready() {}
       markReady() {}
       markFirstContentVisible() {}
-      onReady() {}
-    }
-    class WindowNavigationService extends RpcTarget {
-      setHistorySwipeNavigationState() {}
-    }
-    class NotificationsService extends RpcTarget {
-      show() {}
-      hide() {}
-    }
-    class BrowserPreferencesService extends RpcTarget {
-      isDefaultBrowser() { return false; }
-    }
-    class ProcessMemoryService extends RpcTarget {
-      getMemoryInfo() { return null; }
     }
 
     class AppHost extends RpcTarget {
       get telemetry() { return new TelemetryService(); }
-      subscribeStartupProgress() { return null; }
+      subscribeStartupProgress() { return new DisposableHandle(); }
       online() {}
       get services() {
         return {
@@ -383,23 +496,17 @@
           windowAppServerEvents: 'all',
           startup: new StartupService(),
           executionHosts: new ExecutionHostsService(),
+          executionPaths: new ExecutionPathsService(),
           appInfo: new AppInfoService(),
           httpFetch: new HttpFetchService(),
           desktopWindow: new DesktopWindowService(),
           desktopApplication: new DesktopApplicationService(),
           openIn: new OpenInService(),
           appServer: new AppServerService(),
-          appServerLifecycle: new AppServerLifecycleService(),
           workspaceFiles: new WorkspaceFilesService(),
           projectlessThreads: new ProjectlessThreadsService(),
-          globalState: new GlobalStateService(),
-          settings: new SettingsService(),
           applicationState: new ApplicationStateService(),
           rendererLifecycle: new RendererLifecycleService(),
-          windowNavigation: new WindowNavigationService(),
-          notifications: new NotificationsService(),
-          browserPreferences: new BrowserPreferencesService(),
-          processMemory: new ProcessMemoryService(),
         };
       }
     }
@@ -412,10 +519,7 @@
     const { RpcTarget } = Capn;
     class AppServerManager extends RpcTarget {
       async request(req) {
-        if (req && req.id !== undefined) {
-          inflightHostIds.set(req.id, 'local');
-        }
-        sendJsonRpc({ jsonrpc: '2.0', id: req.id, method: req.method, params: req.params || {} });
+        return await requestJsonRpc(req.method, req.params, req.id);
       }
       async notify(method, params) {
         sendJsonRpc({ jsonrpc: '2.0', method, params: params || {} });
@@ -555,11 +659,8 @@
         window.__CodexCapnWeb.newMessagePortRpcSession(port, target);
         record('rpc', 'connect-app-server-manager attached (CapnWeb)');
       }
-    } else if (t === 'codex_desktop:connect-app-data-worker') {
-      record('rpc', 'connect-app-data-worker');
     }
   });
 
-  // Start WebSocket bridge immediately
   connectBridgeWs();
 })();
