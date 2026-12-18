@@ -44,16 +44,8 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Ensure Android NDK & CMake are installed
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37" \
-            "build-tools;35.0.0" \
-            "ndk;29.0.14206865" \
-            "cmake;3.22.1"
+      - name: Set up Android SDK, NDK, CMake and Gradle
+        run: python3 -B tools/ci/manual_runner.py android
 
       - name: Cache Termux deb packages
         uses: actions/cache@v4
@@ -86,9 +78,8 @@ jobs:
           CODEX_SIGNING_KEY_ALIAS: ${{ secrets.CODEX_SIGNING_KEY_ALIAS || 'androiddebugkey' }}
           CODEX_SIGNING_KEY_PASSWORD: ${{ secrets.CODEX_SIGNING_KEY_PASSWORD || 'android' }}
         run: |
-          chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon :app:assembleDebug \
+          gradle --no-daemon :app:assembleDebug \
             -PcodexTermuxAssets="$GITHUB_WORKSPACE/work/termux-assets"
           cd "$GITHUB_WORKSPACE"
           mkdir -p dist
