@@ -177,7 +177,19 @@ public final class CodexNativeService extends Service {
             appBridge.start();
             this.bridge = appBridge;
 
-            CodexLocalHttpServer server = new CodexLocalHttpServer(this, tr, appBridge);
+            publish(new State("launching", "正在加载官方 Codex 前端资源 (webview.asar)...", "", 0, "",
+                    tr.version, tr.home.getPath(), tr.projects.getPath()));
+            AsarArchive officialAsar = null;
+            try {
+                File asarFile = AsarArchive.ensureExtractedFromAssets(this);
+                if (asarFile != null) {
+                    officialAsar = new AsarArchive(asarFile);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Official webview.asar unavailable, falling back to lightweight mobile UI", e);
+            }
+
+            CodexLocalHttpServer server = new CodexLocalHttpServer(this, tr, appBridge, officialAsar);
             this.httpServer = server;
 
             // Wait briefly for initialize handshake (non-blocking if slow)

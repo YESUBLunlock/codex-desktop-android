@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag (e.g. v1.0.0-native-mobile); leave blank for auto tag'
+        description: 'Release tag (e.g. v1.0.1-official-webview-native); leave blank for auto tag'
         type: string
         required: false
       publish_release:
@@ -17,6 +17,7 @@ on:
       - 'android/**'
       - 'runtime/termux/**'
       - 'tools/termux/**'
+      - 'tools/mobile/**'
       - '.github/workflows/build-native-mobile-apk.yml'
 
 permissions:
@@ -53,6 +54,14 @@ jobs:
           path: work/termux-cache
           key: termux-debs-${{ hashFiles('runtime/termux/packages.lock.json') }}
 
+      - name: Cache official Codex Desktop deb
+        uses: actions/cache@v4
+        with:
+          path: work/webview-cache
+          key: codex-official-webview-v1-${{ hashFiles('tools/mobile/prepare_official_webview.py') }}
+          restore-keys: |
+            codex-official-webview-v1-
+
       - name: Acquire and package pinned native Termux runtime
         run: |
           python3 -B tools/termux/download_runtime.py \
@@ -62,6 +71,12 @@ jobs:
             --lock runtime/termux/packages.lock.json \
             --cache work/termux-cache \
             --output work/termux-assets
+
+      - name: Prepare official Codex Desktop webview.asar
+        run: |
+          python3 -B tools/mobile/prepare_official_webview.py \
+            --cache work/webview-cache \
+            --output work/webview-assets
 
       - name: Configure optional signing keystore
         env:
@@ -80,7 +95,8 @@ jobs:
         run: |
           cd android
           gradle --no-daemon :app:assembleDebug \
-            -PcodexTermuxAssets="$GITHUB_WORKSPACE/work/termux-assets"
+            -PcodexTermuxAssets="$GITHUB_WORKSPACE/work/termux-assets" \
+            -PcodexWebviewAssets="$GITHUB_WORKSPACE/work/webview-assets"
           cd "$GITHUB_WORKSPACE"
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/codex-native-mobile.apk
@@ -106,10 +122,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          TAG="${INPUT_TAG:-v1.0.0-native-mobile-$(date +%Y%m%d%H%M)}"
+          TAG="${INPUT_TAG:-v1.0.1-official-webview-native-$(date +%Y%m%d%H%M)}"
           gh release create "$TAG" \
             dist/codex-native-mobile.apk \
             dist/SHA256SUMS.txt \
             --title "Codex Native Mobile $TAG" \
-            --notes "De-virtualized native Android mobile build of Codex (no PRoot, no Debian rootfs, no Termux:X11, no Mesa, no Electron). Runs native Termux codex app-server directly with a mobile-first Android WebView UI." \
+            --notes "De-virtualized native Android build (no PRoot, no Debian rootfs, no Termux:X11, no Mesa, no Electron). Loads the official Codex Desktop webview.asar directly inside native Android WebView via zero-extraction AsarArchive + Antigravity-style Electron IPC shim and mobile CSS/JS layout patches, with a 1-tap fallback UI toggle in the floating settings menu." \
             --latest

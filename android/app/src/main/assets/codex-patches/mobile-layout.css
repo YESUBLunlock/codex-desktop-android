@@ -1,0 +1,219 @@
+/*
+ * Mobile-first CSS refactoring for official Codex Desktop DOM panels
+ * Modeled on antigravity-android web_optimizations + foldable-layout.js + codex-phone-dialogs.css
+ */
+
+:root {
+  --codex-mobile-safe-top: env(safe-area-inset-top, 0px);
+  --codex-mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html, body, #root {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+/* Portrait phone & compact screen adaptations */
+@media (max-width: 950px) {
+  /* Convert fixed desktop sidebar into slide-out off-canvas mobile drawer */
+  #app-shell-sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    bottom: 0 !important;
+    width: min(85vw, 330px) !important;
+    max-width: 88vw !important;
+    z-index: 900 !important;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55) !important;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+
+  /* Sidebar trigger & navigation rail touch targets >= 44px */
+  [data-app-shell-sidebar-trigger][aria-controls="app-shell-sidebar"] {
+    min-inline-size: 44px !important;
+    min-block-size: 44px !important;
+  }
+
+  #app-shell-sidebar [data-app-navigation-rail] {
+    padding-block-end: max(12px, var(--codex-mobile-safe-bottom)) !important;
+  }
+
+  #app-shell-sidebar [data-app-navigation-rail] button,
+  #app-shell-sidebar [data-sidebar-navigation-root] :is(a, button, [role="button"]) {
+    min-block-size: 42px !important;
+  }
+
+  /* Compact titlebar for narrow screens */
+  [data-app-shell-titlebar] {
+    padding-inline: 8px !important;
+    min-block-size: 48px !important;
+  }
+
+  [data-app-shell-titlebar] .text-conversation-title {
+    font-size: 15px !important;
+    max-inline-size: 56vw !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  /* Hide desktop-only window control buttons / menubars on phone */
+  .h-toolbar-sm:has([role="menubar"]) {
+    display: none !important;
+  }
+
+  /* Single-column chat readability & code block overflow containment */
+  [data-user-message-bubble],
+  [data-markdown-text-style="assistant-message"],
+  .messaging-root [data-message-id] :is(.message-body, .message-content-presentation) {
+    font-size: 15px !important;
+    line-height: 1.55 !important;
+    max-inline-size: 100% !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  [data-markdown-text-style="assistant-message"] pre,
+  .messaging-root pre {
+    max-inline-size: calc(100vw - 28px) !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  /* Composer & footer controls: thumb-friendly pills & scrollable bar */
+  [data-codex-composer][contenteditable="true"],
+  .messaging-root [data-composer-markdown][contenteditable="true"] {
+    font-size: 15.5px !important;
+    line-height: 1.45 !important;
+    min-block-size: 36px !important;
+  }
+
+  [data-composer-footer-responsive] {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    gap: 6px !important;
+    padding-block-end: max(4px, var(--codex-mobile-safe-bottom)) !important;
+  }
+
+  [data-composer-footer-responsive] :is(button, [role="button"]):not([data-clear-selector-button]) {
+    min-block-size: 40px !important;
+    min-inline-size: 40px !important;
+    flex-shrink: 0 !important;
+  }
+
+  [data-composer-footer-responsive] :is(button[type="submit"], button[data-testid="send-button"]) {
+    min-block-size: 44px !important;
+    min-inline-size: 44px !important;
+  }
+
+  /* Constrain Radix popovers, dropdowns, and dialogs inside phone viewport */
+  [data-radix-popper-content-wrapper],
+  [data-radix-menubar-content][role="menu"],
+  [data-composer-dropdown-viewport] {
+    max-inline-size: calc(100vw - 16px) !important;
+    max-block-size: 76dvh !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  [data-composer-dropdown-viewport] :is([role="menuitem"], [role="option"]),
+  [data-radix-menubar-content] [role^="menuitem"] {
+    min-block-size: 44px !important;
+    font-size: 15px !important;
+  }
+
+  [role="dialog"] {
+    max-inline-size: calc(100vw - 16px) !important;
+    max-block-size: 86dvh !important;
+    overflow-y: auto !important;
+  }
+}
+
+/* Mobile drawer backdrop injected by mobile-adapt.js */
+#codex-mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  z-index: 890;
+  backdrop-filter: blur(2px);
+}
+
+/* Subtle floating Android tools / fallback FAB */
+#codex-android-fab {
+  position: fixed;
+  right: 12px;
+  bottom: 92px;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(24, 24, 30, 0.86);
+  color: #f4f4f6;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9990;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(8px);
+}
+
+#codex-android-menu {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 16px;
+  background: #16161c;
+  color: #f4f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  padding: 14px;
+  z-index: 9999;
+  box-shadow: 0 14px 48px rgba(0, 0, 0, 0.65);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+}
+
+#codex-android-menu h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+#codex-android-menu .cam-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+#codex-android-menu button {
+  min-height: 42px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #23232d;
+  color: #f4f4f6;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 8px 10px;
+}
+
+#codex-android-menu button.primary {
+  background: #10a37f;
+  border-color: #10a37f;
+  color: #fff;
+}
+
+#codex-android-menu pre {
+  margin: 10px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  background: #0d0d11;
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

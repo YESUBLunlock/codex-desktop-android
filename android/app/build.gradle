@@ -76,6 +76,18 @@ if (termuxAssets.isPresent()) {
     android.sourceSets.main.assets.srcDir(supplied)
 }
 
+def webviewAssets = providers.gradleProperty('codexWebviewAssets')
+if (webviewAssets.isPresent()) {
+    def supplied = file(webviewAssets.get()).canonicalFile
+    def descriptor = new File(supplied, 'codex-webview/manifest.json')
+    def archive = new File(supplied, 'codex-webview/webview.asar')
+    if (!descriptor.isFile() || !archive.isFile()) throw new GradleException('Embedded official webview.asar assets are incomplete')
+    def meta = new groovy.json.JsonSlurper().parse(descriptor)
+    if (meta.schema != 'codex.official.webview.v1' || archive.length() != meta.archiveBytes)
+        throw new GradleException('Embedded webview.asar payload differs from its descriptor')
+    android.sourceSets.main.assets.srcDir(supplied)
+}
+
 def integration = tasks.register('syncDesktopIntegration', IntegrationAssets) {
     from(rootProject.file('../third-party/dsh-go-phone')) { into 'dsh-go-phone-notices' }
     from(rootProject.file('../plugins/codex-android')) { into 'codex-android'; exclude '**/__pycache__/**', '**/*.pyc' }

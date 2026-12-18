@@ -12,9 +12,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,20 +36,25 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Lightweight localhost HTTP + RFC 6455 WebSocket server for the native Android WebView UI.
- * Serves assets/codex-mobile/* and bridges WebSocket JSON-RPC 2.0 directly to CodexAppServerBridge.
+ * Localhost HTTP + RFC 6455 WebSocket server modeled on antigravity-android:
+ * Serves official Codex webview.asar directly with injected Electron IPC shim
+ * and mobile adaptation patches, while keeping /__mobile_fallback/ available.
  */
 public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServerBridge.MessageListener {
     private static final String TAG = "CodexLocalServer";
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final Pattern CSP_META_PATTERN = Pattern.compile(
+            "<meta\\s+http-equiv=[\"']Content-Security-Policy[\"'][^>]*>", Pattern.CASE_INSENSITIVE);
 
     private final Context context;
     private final TermuxRuntime runtime;
     private final CodexAppServerBridge bridge;
+    private final AsarArchive officialAsar;
     private final ServerSocket serverSocket;
     private final String token;
     private final ExecutorService workers = Executors.newCachedThreadPool(r -> {
@@ -57,10 +65,12 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
     private final Set<WsClient> wsClients = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    public CodexLocalHttpServer(Context context, TermuxRuntime runtime, CodexAppServerBridge bridge) throws IOException {
+    public CodexLocalHttpServer(Context context, TermuxRuntime runtime, CodexAppServerBridge bridge,
+                                AsarArchive officialAsar) throws IOException {
         this.context = context.getApplicationContext();
         this.runtime = runtime;
         this.bridge = bridge;
+        this.officialAsar = officialAsar;
         byte[] raw = new byte[24];
         new SecureRandom().nextBytes(raw);
         StringBuilder sb = new StringBuilder();
@@ -84,7 +94,11 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
     }
 
     public String getAppUrl() {
-        return getBaseUrl() + "/?token=" + token;
+        return getBaseUrl() + "/index.html?token=" + token;
+    }
+
+    public boolean hasOfficialWebview() {
+        return officialAsar != null;
     }
 
     private void acceptLoop() {
@@ -149,7 +163,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             int contentLength = 0;
             String clHeader = headers.get("content-length");
             if (clHeader != null) {
-                try { contentLength = Math.min(Integer.parseInt(clHeader), 2 * 1024 * 1024); } catch (NumberFormatException ignored) {}
+                try { contentLength = Math.min(Integer.parseInt(clHeader), 4 * 1024 * 1024); } catch (NumberFormatException ignored) {}
             }
             byte[] body = new byte[contentLength];
             if (contentLength > 0) {
@@ -167,10 +181,81 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                 return;
             }
 
-            serveStaticAsset(path, out);
+            if (path.startsWith("/__codex_patches/")) {
+                serveAsset("codex-patches/" + path.substring("/__codex_patches/".length()), out);
+                socket.close();
+                return;
+            }
+
+            if (path.startsWith("/__mobile_fallback")) {
+                String sub = path.substring("/__mobile_fallback".length());
+                if (sub.isEmpty() || "/".equals(sub)) sub = "/index.html";
+                serveAsset("codex-mobile/" + sub.substring(1), out);
+                socket.close();
+                return;
+            }
+
+            if (officialAsar != null) {
+                serveOfficialAsar(path, out);
+            } else {
+                serveAsset("codex-mobile/" + ("/".equals(path) ? "index.html" : path.substring(1)), out);
+            }
             socket.close();
         } catch (Exception e) {
             try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private void serveOfficialAsar(String path, OutputStream out) throws IOException {
+        String rel = ("/".equals(path) || path.isEmpty()) ? "index.html" : path.substring(1);
+        AsarArchive.Entry entry = officialAsar.lookup(rel);
+        if (entry == null) {
+            // Also support assets/codex-mobile fallback resources if requested directly
+            sendText(out, 404, "text/plain", "Not Found: " + rel);
+            return;
+        }
+        byte[] data = officialAsar.readEntry(entry);
+        if ("index.html".equals(rel) || "detached-window.html".equals(rel)) {
+            String html = new String(data, StandardCharsets.UTF_8);
+            html = CSP_META_PATTERN.matcher(html).replaceAll("");
+            String headInject = "\n<script>"
+                    + "window.__CODEX_TOKEN__=" + JSONObject.quote(token) + ";"
+                    + "window.__CODEX_PORT__=" + getPort() + ";"
+                    + "window.__CODEX_VERSION__=" + JSONObject.quote(runtime.version) + ";"
+                    + "window.__CODEX_HOME__=" + JSONObject.quote(runtime.home.getPath()) + ";"
+                    + "window.__CODEX_PROJECTS__=" + JSONObject.quote(runtime.projects.getPath()) + ";"
+                    + "</script>\n"
+                    + "<script src=\"/__codex_patches/electron-shim.js\"></script>\n"
+                    + "<link rel=\"stylesheet\" href=\"/__codex_patches/mobile-layout.css\" />\n";
+            String bodyInject = "\n<script defer src=\"/__codex_patches/mobile-adapt.js\"></script>\n";
+            int headIdx = html.indexOf("<head>");
+            if (headIdx >= 0) {
+                html = html.substring(0, headIdx + 6) + headInject + html.substring(headIdx + 6);
+            } else {
+                html = headInject + html;
+            }
+            int bodyEnd = html.lastIndexOf("</body>");
+            if (bodyEnd >= 0) {
+                html = html.substring(0, bodyEnd) + bodyInject + html.substring(bodyEnd);
+            } else {
+                html = html + bodyInject;
+            }
+            sendBytes(out, 200, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        sendBytes(out, 200, guessContentType(rel), data);
+    }
+
+    private void serveAsset(String assetPath, OutputStream out) throws IOException {
+        if (assetPath.contains("..") || assetPath.contains("\\")) {
+            sendText(out, 400, "text/plain", "Invalid path");
+            return;
+        }
+        try (InputStream is = context.getAssets().open(assetPath)) {
+            byte[] data = InputStreams.readAllBytes(is);
+            sendBytes(out, 200, guessContentType(assetPath), data);
+        } catch (IOException notFound) {
+            sendText(out, 404, "text/plain", "Not Found: " + assetPath);
         }
     }
 
@@ -185,6 +270,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             case "/api/status": {
                 JSONObject res = new JSONObject()
                         .put("ok", true)
+                        .put("officialWebview", officialAsar != null)
                         .put("codexVersion", runtime.version)
                         .put("serverVersion", bridge.getServerVersion())
                         .put("appServerAlive", bridge.isAlive())
@@ -192,8 +278,16 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                         .put("home", runtime.home.getPath())
                         .put("codexHome", runtime.codexHome.getPath())
                         .put("projectsDir", runtime.projects.getPath())
-                        .put("runtimeMode", "native-mobile");
+                        .put("runtimeMode", officialAsar != null ? "official-webview-native" : "native-mobile");
                 sendJson(out, 200, res);
+                return;
+            }
+            case "/api/proxy-fetch": {
+                if (!"POST".equals(method)) {
+                    sendJson(out, 405, new JSONObject().put("error", "method_not_allowed"));
+                    return;
+                }
+                handleProxyFetch(new JSONObject(new String(body, StandardCharsets.UTF_8)), out);
                 return;
             }
             case "/api/logs": {
@@ -314,6 +408,65 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         }
     }
 
+    private void handleProxyFetch(JSONObject req, OutputStream out) throws Exception {
+        String targetUrl = req.optString("url", "");
+        String reqMethod = req.optString("method", "GET");
+        if (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://")) {
+            sendJson(out, 400, new JSONObject().put("error", "invalid_url"));
+            return;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(targetUrl).openConnection();
+            conn.setRequestMethod(reqMethod);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(45000);
+            JSONObject hdrs = req.optJSONObject("headers");
+            if (hdrs != null) {
+                for (Iterator<String> it = hdrs.keys(); it.hasNext(); ) {
+                    String k = it.next();
+                    String v = hdrs.optString(k, null);
+                    if (v != null && !"host".equalsIgnoreCase(k) && !"content-length".equalsIgnoreCase(k)) {
+                        conn.setRequestProperty(k, v);
+                    }
+                }
+            }
+            String reqBody = req.optString("body", null);
+            if (reqBody != null && !reqBody.isEmpty() && !"GET".equalsIgnoreCase(reqMethod) && !"HEAD".equalsIgnoreCase(reqMethod)) {
+                conn.setDoOutput(true);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(reqBody.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int status = conn.getResponseCode();
+            InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String bodyText = "";
+            if (stream != null) {
+                ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                drainBounded(stream, buf, 2 * 1024 * 1024);
+                bodyText = buf.toString(StandardCharsets.UTF_8.name());
+            }
+            JSONObject respHeaders = new JSONObject();
+            for (Map.Entry<String, List<String>> e : conn.getHeaderFields().entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                    respHeaders.put(e.getKey().toLowerCase(Locale.ROOT), String.join(", ", e.getValue()));
+                }
+            }
+            sendJson(out, 200, new JSONObject()
+                    .put("ok", status >= 200 && status < 300)
+                    .put("status", status)
+                    .put("headers", respHeaders)
+                    .put("body", bodyText));
+        } catch (Exception e) {
+            sendJson(out, 200, new JSONObject()
+                    .put("ok", false)
+                    .put("status", 0)
+                    .put("error", String.valueOf(e.getMessage())));
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     private File resolveSafeDir(String requested) {
         if (requested != null && !requested.isEmpty()) {
             File f = new File(requested);
@@ -383,21 +536,6 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         } catch (IOException ignored) {}
     }
 
-    private void serveStaticAsset(String path, OutputStream out) throws IOException {
-        String rel = "/".equals(path) ? "index.html" : path.startsWith("/") ? path.substring(1) : path;
-        if (rel.contains("..") || rel.contains("\\") || rel.isEmpty()) {
-            sendText(out, 400, "text/plain", "Invalid path");
-            return;
-        }
-        String assetPath = "codex-mobile/" + rel;
-        try (InputStream is = context.getAssets().open(assetPath)) {
-            byte[] data = InputStreams.readAllBytes(is);
-            sendBytes(out, 200, guessContentType(rel), data);
-        } catch (IOException notFound) {
-            sendText(out, 404, "text/plain", "Not Found: " + rel);
-        }
-    }
-
     private static String guessContentType(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".html")) return "text/html; charset=utf-8";
@@ -406,6 +544,10 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         if (lower.endsWith(".json")) return "application/json; charset=utf-8";
         if (lower.endsWith(".svg")) return "image/svg+xml";
         if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".wasm")) return "application/wasm";
         return "application/octet-stream";
     }
 
@@ -432,7 +574,6 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         WsClient client = new WsClient(socket, out);
         wsClients.add(client);
         try {
-            // Send initial bridge status frame
             client.sendText(new JSONObject()
                     .put("type", "bridge_status")
                     .put("alive", bridge.isAlive())
@@ -472,14 +613,14 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                     for (int i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
                 }
 
-                if (opcode == 0x8) { // Close
+                if (opcode == 0x8) {
                     client.sendFrame(0x8, new byte[0]);
                     break;
-                } else if (opcode == 0x9) { // Ping
+                } else if (opcode == 0x9) {
                     client.sendFrame(0xA, payload);
-                } else if (opcode == 0xA) { // Pong
-                    // ignore
-                } else if (opcode == 0x1 || opcode == 0x0) { // Text or Continuation
+                } else if (opcode == 0xA) {
+                    // ignore pong
+                } else if (opcode == 0x1 || opcode == 0x0) {
                     fragmentBuf.write(payload);
                     if (fin) {
                         String text = fragmentBuf.toString(StandardCharsets.UTF_8.name());
