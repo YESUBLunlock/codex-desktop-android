@@ -83,6 +83,7 @@
   const outQueue = [];
   const inflightHostIds = new Map();
   const pendingRpcPromises = new Map();
+  const managerNotifListeners = new Set();
 
   function sendJsonRpc(obj) {
     const line = JSON.stringify(obj);
@@ -178,6 +179,13 @@
       }
 
       if (msg.method) {
+        managerNotifListeners.forEach((entry) => {
+          try {
+            if (!entry.methods || entry.methods.includes(msg.method)) {
+              entry.listener({ method: msg.method, params: msg.params || {} }, Date.now());
+            }
+          } catch {}
+        });
         emitToView({
           type: 'mcp-notification',
           hostId: 'local',
@@ -486,6 +494,129 @@
       markFirstContentVisible() {}
     }
 
+    class AccountClient extends RpcTarget {
+      constructor(hostId) {
+        super();
+        this._hostId = hostId || 'local';
+      }
+      async getAccount() {
+        try { return await requestJsonRpc('account/read', { refreshToken: false }); }
+        catch { return { account: null, requiresOpenaiAuth: true }; }
+      }
+      async getAuthMethod() {
+        try {
+          const r = await requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false });
+          return r && r.authMethod ? r.authMethod : null;
+        } catch { return null; }
+      }
+      async loginWithApiKey(apiKey) {
+        const key = typeof apiKey === 'string' ? apiKey : (apiKey && apiKey.apiKey);
+        return await requestJsonRpc('account/login/start', { type: 'apiKey', apiKey: key });
+      }
+      async logout() {
+        try { await requestJsonRpc('account/logout', {}); } catch {}
+      }
+      async createChatGptLoginSession() {
+        const res = await requestJsonRpc('account/login/start', { type: 'chatgpt' });
+        if (res && res.authUrl && window.CodexAndroid && window.CodexAndroid.openExternalUrl) {
+          window.CodexAndroid.openExternalUrl(res.authUrl);
+        }
+        return res;
+      }
+      async createChatGptDeviceCodeLoginSession() {
+        return await requestJsonRpc('account/login/start', { type: 'chatgptDeviceCode' });
+      }
+      async createGatewayOAuthLoginSession() { return null; }
+      subscribeAuthStatus(cb) {
+        if (typeof cb === 'function') {
+          Promise.resolve().then(async () => {
+            try {
+              const r = await requestJsonRpc('getAuthStatus', { includeToken: false, refreshToken: false });
+              cb({ authMethod: r ? r.authMethod : null, requiresOpenaiAuth: r ? !!r.requiresOpenaiAuth : true });
+            } catch {
+              try { cb({ authMethod: null, requiresOpenaiAuth: true }); } catch {}
+            }
+          });
+        }
+        return new DisposableHandle();
+      }
+      async readConfigValues(params) {
+        try {
+          const r = await requestJsonRpc('config/read', params || {});
+          return (r && r.config) || {};
+        } catch { return {}; }
+      }
+      async sendRequest(method, params) {
+        return await requestJsonRpc(method, params || {});
+      }
+    }
+
+    class AppServerManagerClient extends RpcTarget {
+      constructor(hostId) {
+        super();
+        this._hostId = hostId || 'local';
+      }
+      getHostId() { return this._hostId; }
+      subscribe(opts) {
+        if (opts && opts.type === 'notification' && typeof opts.listener === 'function') {
+          const methods = typeof opts.methods === 'string' ? [opts.methods] : (Array.isArray(opts.methods) ? opts.methods : null);
+          const entry = { methods, listener: opts.listener };
+          managerNotifListeners.add(entry);
+          return new DisposableHandle(() => managerNotifListeners.delete(entry));
+        }
+        return new DisposableHandle();
+      }
+      registerReplayAdmission() { return new DisposableHandle(); }
+      subscribeOpeningTurnContext() { return new DisposableHandle(); }
+      async getWorkInProgress() { return []; }
+      getConversation() { return null; }
+      getLoadedConversationHistory() { return null; }
+      getConversationHistoryMetadata() { return null; }
+      getConversationActionSettings() { return null; }
+      getConversationEnvironments() { return []; }
+      getTurn() { return null; }
+      getTurnDiffContext() { return null; }
+      getTurnEnvironmentContext() { return null; }
+      getDynamicToolTurnContext() { return null; }
+      getPlanForTab() { return null; }
+      getNotificationContext() { return null; }
+      getBackgroundTerminal() { return null; }
+      getCommandExecutionItemKey() { return null; }
+      getThreadImage() { return null; }
+      getThreadImageSlideDeckCandidate() { return null; }
+      listThreadGeneratedImages() { return []; }
+      listTurnsTouchingFile() { return []; }
+      async updateLegacyEnvironmentConnection() {}
+      async request(req) {
+        const r = req || {};
+        return await requestJsonRpc(r.method, r.params, r.id);
+      }
+      async sendRequest(method, params) {
+        return await requestJsonRpc(method, params || {});
+      }
+    }
+
+    class AppServerManagersService extends RpcTarget {
+      openAccount(hostId) {
+        return new AccountClient(hostId);
+      }
+      open(hostId) {
+        return {
+          status: 'ready',
+          supportsTranscriptToolUpdates: false,
+          manager: new AppServerManagerClient(hostId),
+        };
+      }
+      subscribe(hostId, cb) {
+        if (typeof cb === 'function') {
+          Promise.resolve().then(() => {
+            try { cb(this.open(hostId)); } catch (e) { captureError(e); }
+          });
+        }
+        return new DisposableHandle();
+      }
+    }
+
     class AppHost extends RpcTarget {
       get telemetry() { return new TelemetryService(); }
       subscribeStartupProgress() { return new DisposableHandle(); }
@@ -503,6 +634,7 @@
           desktopApplication: new DesktopApplicationService(),
           openIn: new OpenInService(),
           appServer: new AppServerService(),
+          appServerManagers: new AppServerManagersService(),
           workspaceFiles: new WorkspaceFilesService(),
           projectlessThreads: new ProjectlessThreadsService(),
           applicationState: new ApplicationStateService(),
