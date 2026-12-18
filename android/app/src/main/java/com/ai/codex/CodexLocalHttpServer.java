@@ -51,6 +51,13 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
     private static final Pattern CSP_META_PATTERN = Pattern.compile(
             "<meta\\s+http-equiv=[\"']Content-Security-Policy[\"'][^>]*>", Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern VIEWPORT_META_PATTERN = Pattern.compile(
+            "<meta\\b(?=[^>]*\\sname\\s*=\\s*(?:\"viewport\"|'viewport'|viewport(?=\\s|/?>)))[^>]*>",
+            Pattern.CASE_INSENSITIVE);
+    private static final String ANDROID_VIEWPORT = "<meta name=\"viewport\" content=\"width=device-width, "
+            + "initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, "
+            + "interactive-widget=resizes-content\">";
+
     private final Context context;
     private final TermuxRuntime runtime;
     private final CodexAppServerBridge bridge;
@@ -218,7 +225,8 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
         if ("index.html".equals(rel) || "detached-window.html".equals(rel)) {
             String html = new String(data, StandardCharsets.UTF_8);
             html = CSP_META_PATTERN.matcher(html).replaceAll("");
-            String headInject = "\n<script>"
+            html = VIEWPORT_META_PATTERN.matcher(html).replaceAll("");
+            String headInject = "\n" + ANDROID_VIEWPORT + "\n<script>"
                     + "window.__CODEX_TOKEN__=" + JSONObject.quote(token) + ";"
                     + "window.__CODEX_PORT__=" + getPort() + ";"
                     + "window.__CODEX_VERSION__=" + JSONObject.quote(runtime.version) + ";"

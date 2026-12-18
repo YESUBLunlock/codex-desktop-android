@@ -26,7 +26,10 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.ai.codex.phone.PhoneSettingsActivity;
 import org.json.JSONObject;
@@ -70,11 +73,16 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         String initialBg = nightMode ? "#0D0D0F" : "#FFFFFF";
-        applySystemBars(nightMode, initialBg);
-
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.parseColor(initialBg));
-        rootLayout.setFitsSystemWindows(true);
+        applySystemBars(nightMode, initialBg);
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout, (view, insets) -> {
+            Insets occupied = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            view.setPadding(occupied.left, occupied.top, occupied.right, occupied.bottom);
+            // The native host already fits the WebView; do not apply these insets twice.
+            return WindowInsetsCompat.CONSUMED;
+        });
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor(initialBg));
@@ -87,9 +95,9 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
         settings.setSupportZoom(false);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(false);
         settings.setUseWideViewPort(true);
-        settings.setTextZoom(100);
+        settings.setTextZoom(Math.round(100 * getResources().getConfiguration().fontScale));
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
 
         webView.addJavascriptInterface(new AndroidJsBridge(), "CodexAndroid");
@@ -104,6 +112,11 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
                 }
                 openExternalUrlInternal(uri.toString());
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                pageReady = false;
             }
 
             @Override
@@ -123,16 +136,23 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
                 FrameLayout.LayoutParams.MATCH_PARENT));
 
         setContentView(rootLayout);
+        ViewCompat.requestApplyInsets(rootLayout);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(rootLayout);
+                if (insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())) {
+                    WindowCompat.getInsetsController(getWindow(), rootLayout)
+                            .hide(WindowInsetsCompat.Type.ime());
+                    return;
+                }
                 if (pageReady && webView != null) {
                     webView.evaluateJavascript(
                             "(function(){return window.__codexHandleBack ? Boolean(window.__codexHandleBack()) : false;})()",
                             value -> {
                                 if (!"true".equals(value)) {
-                                    moveTaskToBack(true);
+                                    navigateBackOrBackground();
                                 }
                             });
                 } else {
@@ -144,6 +164,27 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         CodexNativeService.addListener(this);
         CodexNativeService.startService(this);
         handleIncomingIntent(getIntent());
+    }
+
+    private void navigateBackOrBackground() {
+        if (webView != null && webView.canGoBack()) {
+            android.webkit.WebBackForwardList history = webView.copyBackForwardList();
+            int previousIndex = history.getCurrentIndex() - 1;
+            var previous = previousIndex < 0 ? null : history.getItemAtIndex(previousIndex);
+            if (previous != null && sameWebOrigin(loadedUrl, previous.getUrl())) {
+                webView.goBack();
+                return;
+            }
+        }
+        moveTaskToBack(true);
+    }
+
+    private static boolean sameWebOrigin(String first, String second) {
+        if (first == null || second == null) return false;
+        Uri a = Uri.parse(first);
+        Uri b = Uri.parse(second);
+        return a.getHost() != null && a.getHost().equals(b.getHost())
+                && java.util.Objects.equals(a.getScheme(), b.getScheme()) && a.getPort() == b.getPort();
     }
 
     @Override
@@ -219,9 +260,9 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     private void applySystemBars(boolean isDark, String bgHex) {
         try {
             Window window = getWindow();
-            int color = Color.parseColor(bgHex);
-            window.setStatusBarColor(color);
-            window.setNavigationBarColor(color);
+            if (rootLayout != null) rootLayout.setBackgroundColor(Color.parseColor(bgHex));
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
             WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
             if (controller != null) {
                 controller.setAppearanceLightStatusBars(!isDark);

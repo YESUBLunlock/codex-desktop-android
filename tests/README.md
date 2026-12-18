@@ -24,3 +24,11 @@ python3 -B tools/install/test-host-https.py --junit /absolute/junit-4.13.2.jar -
 真机迁移测试应覆盖：冷启动、覆盖升级、账号与旧对话、新任务的中文读写/退出码、PTY 输入与取消、并行任务、切换应用后的恢复、pip/npm/包安装、共享存储项目、Android MCP、输入法、图形和 CC Switch。分别测试“请求批准”“帮我批准”“完全访问”的实际行为，不能用一种模式的成功推断另外两种。
 
 1.0.0.1 的独立应用 UID 探针已验证 Termux CLI 0.174.0、Python/Node/Git/rg、Java 中继、中文文件读写、PTY 中文输入和退出码。它不等于主桌面连接、模型审批、所有 ROM 或首次整包安装已验收。
+
+安卓官方 WebView 布局回归（需要 Playwright Chromium）：
+
+```bash
+node --test tests/android-webview-layout.test.cjs tests/desktop-login-bridge.test.cjs
+```
+
+布局夹具使用官方界面的侧栏与工作区层级，覆盖窄屏、横屏、可见高度缩短、抽屉点击/返回及宽屏回退。它不代替 Android 真机的 IME、系统栏、权限模式或登录验收。
