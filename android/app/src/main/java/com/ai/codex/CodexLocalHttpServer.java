@@ -214,7 +214,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             sendText(out, 404, "text/plain", "Not Found: " + rel);
             return;
         }
-        byte[] data = officialAsar.readEntry(entry);
+        byte[] data = officialAsar.readBytes(entry);
         if ("index.html".equals(rel) || "detached-window.html".equals(rel)) {
             String html = new String(data, StandardCharsets.UTF_8);
             html = CSP_META_PATTERN.matcher(html).replaceAll("");
