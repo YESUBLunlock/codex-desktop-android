@@ -49,3 +49,4 @@ adbkey.pub
 *.vhd
 *.vhdx
 *.img
+!tools/recovery/codex-debug.keystore

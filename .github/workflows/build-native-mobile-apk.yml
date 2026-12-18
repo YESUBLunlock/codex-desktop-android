@@ -78,13 +78,16 @@ jobs:
             --cache work/webview-cache \
             --output work/webview-assets
 
-      - name: Configure optional signing keystore
+      - name: Configure persistent signing keystore
         env:
           CODEX_KEYSTORE_BASE64: ${{ secrets.CODEX_KEYSTORE_BASE64 }}
         run: |
           if [[ -n "${CODEX_KEYSTORE_BASE64:-}" ]]; then
             printf '%s' "$CODEX_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/codex-release.keystore"
             echo "CODEX_SIGNING_KEYSTORE=$RUNNER_TEMP/codex-release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "CODEX_SIGNING_KEYSTORE=$GITHUB_WORKSPACE/tools/recovery/codex-debug.keystore" >> "$GITHUB_ENV"
+            echo "CODEX_SIGNING_CERT_SHA256=DC:94:10:46:20:D7:CA:6F:8F:2C:40:00:EC:15:9C:7A:E5:0B:39:03:8F:F5:11:30:95:7C:DB:DC:B5:77:1A:12" >> "$GITHUB_ENV"
           fi
 
       - name: Build de-virtualized native mobile APK
@@ -94,7 +97,9 @@ jobs:
           CODEX_SIGNING_KEY_PASSWORD: ${{ secrets.CODEX_SIGNING_KEY_PASSWORD || 'android' }}
         run: |
           cd android
+          VERSION_CODE=$((110 + ${{ github.run_number }}))
           gradle --no-daemon :app:assembleDebug \
+            -PcodexVersionCode="$VERSION_CODE" \
             -PcodexTermuxAssets="$GITHUB_WORKSPACE/work/termux-assets" \
             -PcodexWebviewAssets="$GITHUB_WORKSPACE/work/webview-assets"
           cd "$GITHUB_WORKSPACE"
