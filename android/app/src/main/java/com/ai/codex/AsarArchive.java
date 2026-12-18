@@ -4,7 +4,10 @@ import android.content.Context;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.BufferedInputStream;
 import java.io.InputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -45,14 +48,31 @@ public final class AsarArchive {
             }
         }
         File tmp = new File(context.getFilesDir(), ".codex-webview.asar.tmp");
-        try (InputStream in = context.getAssets().open("codex-webview/webview.asar");
-             FileOutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[131072];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                out.write(buf, 0, n);
+        try {
+            try (InputStream in = new BufferedInputStream(context.getAssets().open("codex-webview/webview.asar"), 131072);
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[131072];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+                out.getFD().sync();
             }
-            out.getFD().sync();
+        } catch (IOException primaryError) {
+            if (tmp.exists()) tmp.delete();
+            try (ZipFile apkZip = new ZipFile(context.getApplicationInfo().sourceDir)) {
+                ZipEntry entry = apkZip.getEntry("assets/codex-webview/webview.asar");
+                if (entry == null) throw primaryError;
+                try (InputStream in = new BufferedInputStream(apkZip.getInputStream(entry), 131072);
+                     FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[131072];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    out.getFD().sync();
+                }
+            }
         }
         if (!tmp.renameTo(target)) {
             if (target.exists()) target.delete();

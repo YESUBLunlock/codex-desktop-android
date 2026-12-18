@@ -7,10 +7,16 @@ import android.system.OsConstants;
 import android.system.StructStat;
 import android.util.AtomicFile;
 import com.ai.codex.InputStreams;
+import android.content.res.AssetFileDescriptor;
+import android.content.res.AssetManager;
+import android.util.Log;
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.DigestInputStream;
@@ -48,9 +54,7 @@ public final class TermuxRuntime {
 
     public TermuxRuntime(Context context, String guestHome) throws Exception {
         this.context = context.getApplicationContext();
-        try (InputStream input = context.getAssets().open("termux-runtime/manifest.json")) {
-            manifestBytes = InputStreams.readAllBytes(input);
-        }
+        manifestBytes = readAssetWithApkFallback(this.context, "termux-runtime/manifest.json");
         if (manifestBytes.length > 16 * 1024 * 1024) throw new IllegalStateException("Termux inventory exceeds bound");
         manifest = new JSONObject(new String(manifestBytes, StandardCharsets.UTF_8));
         if (!"codex.termux.runtime.v1".equals(manifest.getString("schema"))
@@ -109,9 +113,83 @@ public final class TermuxRuntime {
         Set<String> seen = new HashSet<>();
         ArrayList<JSONObject> links = new ArrayList<>();
         MessageDigest archiveHash = MessageDigest.getInstance("SHA-256");
-        try (InputStream asset = context.getAssets().open("termux-runtime/runtime.tgz");
-             DigestInputStream checked = new DigestInputStream(asset, archiveHash);
-             GZIPInputStream gzip = new GZIPInputStream(checked);
+        try {
+            try (InputStream asset = openRuntimeArchiveAsset(context)) {
+                extractRuntimeStream(asset, inventory, seen, links, archiveHash, cliOnly);
+            }
+        } catch (IOException primaryError) {
+            Log.w("TermuxRuntime", "Primary AssetManager extraction failed, retrying via APK ZipFile", primaryError);
+            seen.clear();
+            links.clear();
+            archiveHash.reset();
+            try (ZipFile apkZip = new ZipFile(context.getApplicationInfo().sourceDir)) {
+                ZipEntry zipEntry = apkZip.getEntry("assets/termux-runtime/runtime.tgz");
+                if (zipEntry == null) throw primaryError;
+                try (InputStream zipStream = apkZip.getInputStream(zipEntry)) {
+                    extractRuntimeStream(zipStream, inventory, seen, links, archiveHash, cliOnly);
+                }
+            }
+        }
+        if (!seen.equals(inventory.keySet()) || !hex(archiveHash.digest()).equals(manifest.getString("archiveSha256")))
+            throw new IllegalStateException("Embedded Termux archive is incomplete");
+        for (JSONObject row : links) {
+            File destination = checkedDestination(row.getString("path"));
+            ensureParents(destination);
+            String target = row.getString("target").replace(SOURCE_ROOT, root);
+            File resolved = target.startsWith("/") ? new File(target) : new File(destination.getParentFile(), target);
+            if (!resolved.toPath().normalize().startsWith(new File(root).toPath().normalize())
+                    && !target.startsWith("/system/")) throw new IllegalStateException("Termux symlink leaves its runtime");
+            File temporary = new File(destination.getParentFile(), ".termux-" + UUID.randomUUID());
+            try {
+                Os.symlink(target, temporary.getPath());
+                Os.rename(temporary.getPath(), destination.getPath());
+            } finally { Files.deleteIfExists(temporary.toPath()); }
+        }
+        prepareDirectories();
+        requirePrograms();
+        com.ai.codex.LegacyShellProfile.migrate(home.toPath());
+        JSONObject installed = new JSONObject().put("schema", "codex.termux.installation.v1")
+                .put("root", root).put("manifestSha256", hash).put("codexVersion", version)
+                .put("backend", "termux").put("installedAt", System.currentTimeMillis());
+        AtomicFile atomic = new AtomicFile(receipt);
+        FileOutputStream output = atomic.startWrite();
+        try {
+            output.write((installed.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
+            atomic.finishWrite(output);
+        } catch (Exception error) { atomic.failWrite(output); throw error; }
+    }
+
+
+    private static byte[] readAssetWithApkFallback(Context context, String assetPath) throws IOException {
+        try (InputStream input = context.getAssets().open(assetPath)) {
+            return InputStreams.readAllBytes(input);
+        } catch (IOException primaryError) {
+            Log.w("TermuxRuntime", "AssetManager read failed for " + assetPath + ", retrying via APK ZipFile", primaryError);
+            try (ZipFile apkZip = new ZipFile(context.getApplicationInfo().sourceDir)) {
+                ZipEntry entry = apkZip.getEntry("assets/" + assetPath);
+                if (entry == null) throw primaryError;
+                try (InputStream in = apkZip.getInputStream(entry)) {
+                    return InputStreams.readAllBytes(in);
+                }
+            }
+        }
+    }
+
+    private static InputStream openRuntimeArchiveAsset(Context context) throws IOException {
+        try {
+            AssetFileDescriptor afd = context.getAssets().openFd("termux-runtime/runtime.tgz");
+            return afd.createInputStream();
+        } catch (IOException ignored) {
+            return context.getAssets().open("termux-runtime/runtime.tgz", AssetManager.ACCESS_STREAMING);
+        }
+    }
+
+    private void extractRuntimeStream(InputStream rawAsset, Map<String, JSONObject> inventory,
+                                      Set<String> seen, ArrayList<JSONObject> links,
+                                      MessageDigest archiveHash, boolean cliOnly) throws Exception {
+        try (BufferedInputStream buffered = new BufferedInputStream(rawAsset, 65536);
+             DigestInputStream checked = new DigestInputStream(buffered, archiveHash);
+             GZIPInputStream gzip = new GZIPInputStream(checked, 65536);
              TarArchiveInputStream tar = new TarArchiveInputStream(gzip)) {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
@@ -150,33 +228,6 @@ public final class TermuxRuntime {
             while (gzip.read(drain) != -1) { }
             while (checked.read(drain) != -1) { }
         }
-        if (!seen.equals(inventory.keySet()) || !hex(archiveHash.digest()).equals(manifest.getString("archiveSha256")))
-            throw new IllegalStateException("Embedded Termux archive is incomplete");
-        for (JSONObject row : links) {
-            File destination = checkedDestination(row.getString("path"));
-            ensureParents(destination);
-            String target = row.getString("target").replace(SOURCE_ROOT, root);
-            File resolved = target.startsWith("/") ? new File(target) : new File(destination.getParentFile(), target);
-            if (!resolved.toPath().normalize().startsWith(new File(root).toPath().normalize())
-                    && !target.startsWith("/system/")) throw new IllegalStateException("Termux symlink leaves its runtime");
-            File temporary = new File(destination.getParentFile(), ".termux-" + UUID.randomUUID());
-            try {
-                Os.symlink(target, temporary.getPath());
-                Os.rename(temporary.getPath(), destination.getPath());
-            } finally { Files.deleteIfExists(temporary.toPath()); }
-        }
-        prepareDirectories();
-        requirePrograms();
-        com.ai.codex.LegacyShellProfile.migrate(home.toPath());
-        JSONObject installed = new JSONObject().put("schema", "codex.termux.installation.v1")
-                .put("root", root).put("manifestSha256", hash).put("codexVersion", version)
-                .put("backend", "termux").put("installedAt", System.currentTimeMillis());
-        AtomicFile atomic = new AtomicFile(receipt);
-        FileOutputStream output = atomic.startWrite();
-        try {
-            output.write((installed.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
-            atomic.finishWrite(output);
-        } catch (Exception error) { atomic.failWrite(output); throw error; }
     }
 
     public Map<String, String> environment() {

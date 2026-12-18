@@ -209,9 +209,26 @@ public final class CodexNativeService extends Service {
                         String.valueOf(e), StandardCharsets.UTF_8);
             } catch (Exception ignored) {}
             updateNotification("Codex 启动失败");
-            publish(new State("error", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),
+            publish(new State("error", formatStartupError(e),
                     "", 0, "", "", "", ""));
         }
+    }
+
+
+    private static String formatStartupError(Throwable e) {
+        String loc = "";
+        for (StackTraceElement el : e.getStackTrace()) {
+            if (el.getClassName().startsWith("com.ai.codex.")) {
+                loc = " (" + el.getFileName() + ":" + el.getLineNumber() + ")";
+                break;
+            }
+        }
+        String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        String out = e.getClass().getSimpleName() + loc + ": " + msg;
+        if (e instanceof java.util.zip.ZipException) {
+            out += "\n\n提示：若重试仍失败，请确认 APK 下载完整后重新安装。";
+        }
+        return out;
     }
 
     private void shutdownResources() {
