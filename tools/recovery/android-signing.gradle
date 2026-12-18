@@ -16,6 +16,9 @@ if (configuredKey) {
         storePassword storeSecret
         keyAlias entryAlias
         keyPassword entrySecret
+        enableV1Signing true
+        enableV2Signing true
+        enableV3Signing true
     }
     tasks.matching { it.name == 'validateSigningDebug' }.configureEach {
         doFirst {

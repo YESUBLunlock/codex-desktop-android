@@ -105,6 +105,10 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/codex-native-mobile.apk
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          if [[ -n "$APKSIGNER" ]]; then
+            "$APKSIGNER" verify --verbose --print-certs dist/codex-native-mobile.apk
+          fi
           (cd dist && sha256sum codex-native-mobile.apk > SHA256SUMS.txt)
           ls -lh dist/
 

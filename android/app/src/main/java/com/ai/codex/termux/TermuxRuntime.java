@@ -12,6 +12,7 @@ import android.content.res.AssetManager;
 import android.util.Log;
 import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -113,22 +114,21 @@ public final class TermuxRuntime {
         Set<String> seen = new HashSet<>();
         ArrayList<JSONObject> links = new ArrayList<>();
         MessageDigest archiveHash = MessageDigest.getInstance("SHA-256");
+        String expectedSha = manifest.getString("archiveSha256");
+        long expectedBytes = manifest.optLong("archiveBytes", -1L);
+        File staged = new File(context.getCacheDir(), ".termux-runtime-stage.tgz");
         try {
-            try (InputStream asset = openRuntimeArchiveAsset(context)) {
-                extractRuntimeStream(asset, inventory, seen, links, archiveHash, cliOnly);
+            String stagedSha = stageAndVerifyRuntimeArchive(context, staged, expectedBytes, expectedSha);
+            if (!stagedSha.equals(expectedSha)) {
+                throw new IOException("APK runtime.tgz 校验失败 (expected " + expectedSha.substring(0, 12)
+                        + "..., got " + stagedSha.substring(0, 12) + "..., size=" + staged.length()
+                        + "/" + expectedBytes + ")，请确认 APK 下载完整");
             }
-        } catch (IOException primaryError) {
-            Log.w("TermuxRuntime", "Primary AssetManager extraction failed, retrying via APK ZipFile", primaryError);
-            seen.clear();
-            links.clear();
-            archiveHash.reset();
-            try (ZipFile apkZip = new ZipFile(context.getApplicationInfo().sourceDir)) {
-                ZipEntry zipEntry = apkZip.getEntry("assets/termux-runtime/runtime.tgz");
-                if (zipEntry == null) throw primaryError;
-                try (InputStream zipStream = apkZip.getInputStream(zipEntry)) {
-                    extractRuntimeStream(zipStream, inventory, seen, links, archiveHash, cliOnly);
-                }
+            try (InputStream localFile = new FileInputStream(staged)) {
+                extractRuntimeStream(localFile, inventory, seen, links, archiveHash, cliOnly);
             }
+        } finally {
+            Files.deleteIfExists(staged.toPath());
         }
         if (!seen.equals(inventory.keySet()) || !hex(archiveHash.digest()).equals(manifest.getString("archiveSha256")))
             throw new IllegalStateException("Embedded Termux archive is incomplete");
@@ -173,6 +173,45 @@ public final class TermuxRuntime {
                 }
             }
         }
+    }
+
+    private static String stageAndVerifyRuntimeArchive(Context context, File staged,
+                                                       long expectedBytes, String expectedSha) throws Exception {
+        String lastSha = "";
+        try {
+            try (InputStream in = openRuntimeArchiveAsset(context)) {
+                lastSha = copyWithSha256(in, staged);
+            }
+            if (lastSha.equals(expectedSha) && (expectedBytes < 0 || staged.length() == expectedBytes)) {
+                return lastSha;
+            }
+            Log.w("TermuxRuntime", "AssetManager runtime.tgz checksum mismatch (" + lastSha + "), retrying via ZipFile");
+        } catch (IOException e) {
+            Log.w("TermuxRuntime", "AssetManager runtime.tgz copy failed, retrying via ZipFile", e);
+        }
+        try (ZipFile apkZip = new ZipFile(context.getApplicationInfo().sourceDir)) {
+            ZipEntry entry = apkZip.getEntry("assets/termux-runtime/runtime.tgz");
+            if (entry == null) throw new IOException("APK missing assets/termux-runtime/runtime.tgz");
+            try (InputStream in = apkZip.getInputStream(entry)) {
+                lastSha = copyWithSha256(in, staged);
+            }
+        }
+        return lastSha;
+    }
+
+    private static String copyWithSha256(InputStream rawIn, File target) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[131072];
+        try (BufferedInputStream in = new BufferedInputStream(rawIn, 131072);
+             FileOutputStream out = new FileOutputStream(target)) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                md.update(buf, 0, n);
+                out.write(buf, 0, n);
+            }
+            out.getFD().sync();
+        }
+        return hex(md.digest());
     }
 
     private static InputStream openRuntimeArchiveAsset(Context context) throws IOException {
