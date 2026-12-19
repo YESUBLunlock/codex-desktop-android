@@ -16,6 +16,7 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -101,7 +102,7 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
     }
 
     public String getAppUrl() {
-        return getBaseUrl() + "/index.html?token=" + token;
+        return getBaseUrl() + "/?token=" + token;
     }
 
     public boolean hasOfficialWebview() {
@@ -403,21 +404,29 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                 return;
             }
             case "/api/fs/list": {
-                File dir = resolveSafeDir(query.get("path"));
-                File[] children = dir.listFiles();
+                String pathParam = query.get("path");
+                File dir = pathParam == null || pathParam.isEmpty()
+                        ? resolveSafeDir(null) : new File(pathParam);
+                File[] children = dir.isAbsolute() ? dir.listFiles() : null;
+                if (children == null) {
+                    sendJson(out, 404, new JSONObject().put("error", "directory_unavailable"));
+                    return;
+                }
                 JSONArray items = new JSONArray();
-                if (children != null) {
-                    Arrays.sort(children, Comparator.comparing((File f) -> !f.isDirectory())
-                            .thenComparing(f -> f.getName().toLowerCase(Locale.ROOT)));
-                    int limit = Math.min(children.length, 200);
-                    for (int i = 0; i < limit; i++) {
-                        File f = children[i];
-                        items.put(new JSONObject()
-                                .put("name", f.getName())
-                                .put("path", f.getPath())
-                                .put("isDir", f.isDirectory())
-                                .put("size", f.isFile() ? f.length() : 0));
-                    }
+                Arrays.sort(children, Comparator.comparing((File f) -> !f.isDirectory())
+                        .thenComparing(f -> f.getName().toLowerCase(Locale.ROOT)));
+                int limit = Math.min(children.length, 200);
+                for (int i = 0; i < limit; i++) {
+                    File f = children[i];
+                    boolean directory = f.isDirectory();
+                    boolean file = f.isFile();
+                    items.put(new JSONObject()
+                            .put("name", f.getName())
+                            .put("path", f.getPath())
+                            .put("isDir", directory)
+                            .put("isSymlink", Files.isSymbolicLink(f.toPath()))
+                            .put("type", directory ? "directory" : file ? "file" : "other")
+                            .put("size", file ? f.length() : 0));
                 }
                 sendJson(out, 200, new JSONObject()
                         .put("path", dir.getPath())
@@ -433,22 +442,54 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
     private void handleProxyFetch(JSONObject req, OutputStream out) throws Exception {
         String targetUrl = req.optString("url", "");
         String reqMethod = req.optString("method", "GET");
-        if (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://")) {
+        boolean accountRequest = isAccountApiRequest(targetUrl, reqMethod);
+        if (!accountRequest && !targetUrl.startsWith("https://") && !targetUrl.startsWith("http://")) {
             sendJson(out, 400, new JSONObject().put("error", "invalid_url"));
             return;
         }
         HttpURLConnection conn = null;
         try {
+            JSONObject routing = null;
+            String authToken = null;
+            if (accountRequest) {
+                JSONObject account = bridge.requestInternal("account/read", new JSONObject().put("refreshToken", false));
+                routing = account.optJSONObject("workspaceRouting");
+                JSONObject auth = bridge.requestInternal("getAuthStatus",
+                        new JSONObject().put("includeToken", true).put("refreshToken", false));
+                String method = auth.optString("authMethod");
+                authToken = auth.isNull("authToken") ? "" : auth.optString("authToken");
+                if (!("chatgpt".equals(method) || "chatgptAuthTokens".equals(method)) || authToken.isEmpty()
+                        || routing == null || routing.optString("chatgptAccountId").isEmpty()) {
+                    sendJson(out, 200, new JSONObject().put("status", 401).put("error", "ChatGPT sign-in required"));
+                    return;
+                }
+                String origin = routing.optString("backendOrigin");
+                if (!"https://chatgpt.com".equals(origin) && !"https://gov.chatgpt.com".equals(origin)) {
+                    sendJson(out, 200, new JSONObject().put("status", 502).put("error", "Unsupported account backend"));
+                    return;
+                }
+                targetUrl = origin + "/backend-api" + targetUrl;
+            }
             conn = (HttpURLConnection) new URL(targetUrl).openConnection();
             conn.setRequestMethod(reqMethod);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(45000);
+            if (accountRequest) {
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("Authorization", "Bearer " + authToken);
+                conn.setRequestProperty("ChatGPT-Account-ID", routing.getString("chatgptAccountId"));
+                conn.setRequestProperty("Accept", "application/json");
+            }
             JSONObject hdrs = req.optJSONObject("headers");
             if (hdrs != null) {
                 for (Iterator<String> it = hdrs.keys(); it.hasNext(); ) {
                     String k = it.next();
                     String v = hdrs.optString(k, null);
-                    if (v != null && !"host".equalsIgnoreCase(k) && !"content-length".equalsIgnoreCase(k)) {
+                    boolean accountHeader = "content-type".equalsIgnoreCase(k)
+                            || "accept-language".equalsIgnoreCase(k) || "accept".equalsIgnoreCase(k)
+                            || k.toLowerCase(Locale.ROOT).startsWith("x-codex-statsig-");
+                    if (v != null && !"host".equalsIgnoreCase(k) && !"content-length".equalsIgnoreCase(k)
+                            && (!accountRequest || accountHeader)) {
                         conn.setRequestProperty(k, v);
                     }
                 }
@@ -461,16 +502,23 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
                 }
             }
             int status = conn.getResponseCode();
+            if (accountRequest && status >= 300 && status < 400) {
+                sendJson(out, 200, new JSONObject().put("status", 502).put("error", "Unexpected account API redirect"));
+                return;
+            }
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String bodyText = "";
             if (stream != null) {
                 ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                drainBounded(stream, buf, 2 * 1024 * 1024);
+                try (InputStream responseBody = stream) {
+                    drainBounded(responseBody, buf, 2 * 1024 * 1024);
+                }
                 bodyText = buf.toString(StandardCharsets.UTF_8.name());
             }
             JSONObject respHeaders = new JSONObject();
             for (Map.Entry<String, List<String>> e : conn.getHeaderFields().entrySet()) {
-                if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()
+                        && (!accountRequest || !"set-cookie".equalsIgnoreCase(e.getKey()))) {
                     respHeaders.put(e.getKey().toLowerCase(Locale.ROOT), String.join(", ", e.getValue()));
                 }
             }
@@ -483,9 +531,30 @@ public final class CodexLocalHttpServer implements AutoCloseable, CodexAppServer
             sendJson(out, 200, new JSONObject()
                     .put("ok", false)
                     .put("status", 0)
-                    .put("error", String.valueOf(e.getMessage())));
+                    .put("error", accountRequest ? "Could not reach the ChatGPT account service" : String.valueOf(e.getMessage())));
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static boolean isAccountApiRequest(String url, String method) {
+        if (!url.startsWith("/") || url.startsWith("//")) return false;
+        try {
+            URI uri = URI.create(url);
+            if (uri.getRawAuthority() != null || uri.getRawFragment() != null) return false;
+            String path = uri.getRawPath();
+            if ("POST".equals(method)) {
+                return "/wham/statsig/bootstrap".equals(path)
+                        || "/wham/onboarding/desktop/complete".equals(path);
+            }
+            if (!"GET".equals(method)) return false;
+            return switch (path) {
+                case "/wham/onboarding/context", "/wham/accounts/check", "/accounts/check/v4-2023-04-27",
+                        "/accounts/check/v5", "/me", "/settings/user", "/wham/usage" -> true;
+                default -> path.matches("/accounts/[a-zA-Z0-9_-]+/settings");
+            };
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 

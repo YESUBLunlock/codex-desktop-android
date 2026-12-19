@@ -135,7 +135,14 @@
       }
       return true;
     }
-    return closeDrawer();
+    if (closeDrawer()) return true;
+    // Settings uses the desktop renderer's in-memory router, so Android's
+    // WebView history cannot close it.
+    if (Array.from(document.querySelectorAll('[data-settings-panel]')).some(visible)) {
+      window.postMessage({ type: 'navigate-back' }, window.location.origin);
+      return true;
+    }
+    return false;
   };
   document.addEventListener('keydown', (event) => {
     if (!dispatchingOverlayBack && event.key === 'Escape' && !event.defaultPrevented &&

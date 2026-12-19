@@ -10,12 +10,17 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.view.Window;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -49,8 +54,18 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     private WebView webView;
     private AlertDialog errorDialog;
 
+    private static final long RENDERER_STARTUP_TIMEOUT_MS = 25000;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String loadedUrl = "";
     private boolean pageReady = false;
+    private boolean shimLoaded;
+    private boolean rendererRpcConnected;
+    private boolean rendererBackendConnected;
+    private final Runnable startupDeadline = () -> showRendererError(
+            !shimLoaded ? "官方前端的 Android 桥接脚本未加载。"
+                    : !rendererRpcConnected ? "官方前端未完成与 Android 的 RPC 握手。"
+                    : !rendererBackendConnected ? "官方前端未连接到本地 Codex 服务。"
+                    : "官方前端已连接本地服务，但页面路由未完成启动。");
 
     private final ActivityResultLauncher<Intent> folderPickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -120,12 +135,37 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
                 pageReady = false;
                 if (!sameWebOrigin(loadedUrl, url)) {
                     view.stopLoading();
+                    return;
+                }
+                shimLoaded = false;
+                rendererRpcConnected = false;
+                rendererBackendConnected = false;
+                mainHandler.removeCallbacks(startupDeadline);
+                mainHandler.postDelayed(startupDeadline, RENDERER_STARTUP_TIMEOUT_MS);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame() && sameWebOrigin(loadedUrl, request.getUrl().toString())) {
+                    showRendererError("WebView 无法加载官方前端（错误 " + error.getErrorCode() + "）。");
                 }
             }
 
             @Override
-            public void onPageFinished(WebView view, String url) {
-                pageReady = true;
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (request.isForMainFrame() && sameWebOrigin(loadedUrl, request.getUrl().toString())) {
+                    showRendererError("官方页面加载失败（HTTP " + response.getStatusCode() + "）。");
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                pageReady = false;
+                if (view == webView) webView = null;
+                rootLayout.removeView(view);
+                view.destroy();
+                showRendererError("Android WebView 渲染进程已退出。");
+                return true;
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -170,6 +210,20 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         handleIncomingIntent(getIntent());
     }
 
+    private void showRendererError(String detail) {
+        mainHandler.removeCallbacks(startupDeadline);
+        if (isFinishing() || isDestroyed() || (errorDialog != null && errorDialog.isShowing())) return;
+        errorDialog = new AlertDialog.Builder(this)
+                .setTitle("Codex 页面未能打开")
+                .setMessage(detail)
+                .setPositiveButton("重新加载", (dialog, which) -> {
+                    if (webView == null) recreate();
+                    else webView.loadUrl(loadedUrl);
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
     private void navigateBackOrBackground() {
         if (webView != null && webView.canGoBack()) {
             android.webkit.WebBackForwardList history = webView.copyBackForwardList();
@@ -211,15 +265,14 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             if ("ready".equals(state.phase) && state.appUrl != null && !state.appUrl.isEmpty()) {
-                if (errorDialog != null && errorDialog.isShowing()) {
-                    errorDialog.dismiss();
-                }
-                if (!state.appUrl.equals(loadedUrl)) {
+                if (webView != null && !state.appUrl.equals(loadedUrl)) {
+                    if (errorDialog != null && errorDialog.isShowing()) errorDialog.dismiss();
                     loadedUrl = state.appUrl;
                     pageReady = false;
                     webView.loadUrl(loadedUrl);
                 }
             } else if ("error".equals(state.phase)) {
+                mainHandler.removeCallbacks(startupDeadline);
                 if (errorDialog != null && errorDialog.isShowing()) {
                     errorDialog.dismiss();
                 }
@@ -250,6 +303,7 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     @Override
     protected void onDestroy() {
         CodexNativeService.removeListener(this);
+        mainHandler.removeCallbacks(startupDeadline);
         if (errorDialog != null && errorDialog.isShowing()) {
             errorDialog.dismiss();
         }
@@ -311,6 +365,24 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     }
 
     private final class AndroidJsBridge {
+        @JavascriptInterface
+        public void reportRendererStatus(String stage) {
+            runOnUiThread(() -> {
+                if (stage == null || webView == null || !sameWebOrigin(loadedUrl, webView.getUrl())) return;
+                switch (stage) {
+                    case "shim": shimLoaded = true; break;
+                    case "rpc": rendererRpcConnected = true; break;
+                    case "backend": rendererBackendConnected = true; break;
+                    case "ready":
+                        pageReady = true;
+                        mainHandler.removeCallbacks(startupDeadline);
+                        if (errorDialog != null && errorDialog.isShowing()) errorDialog.dismiss();
+                        break;
+                    default: break;
+                }
+            });
+        }
+
         @JavascriptInterface
         public void openExternalUrl(String url) {
             runOnUiThread(() -> openExternalUrlInternal(url));

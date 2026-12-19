@@ -13,6 +13,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,6 +35,7 @@ public final class CodexAppServerBridge implements AutoCloseable {
 
     private static final String TAG = "CodexAppServer";
     private static final int MAX_LOG_LINES = 200;
+    private static final String INTERNAL_ID_PREFIX = "__android_host_";
 
     private final TermuxRuntime runtime;
     private final CopyOnWriteArrayList<MessageListener> listeners = new CopyOnWriteArrayList<>();
@@ -44,6 +48,8 @@ public final class CodexAppServerBridge implements AutoCloseable {
     });
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object writeLock = new Object();
+    private final ConcurrentHashMap<String, CompletableFuture<JSONObject>> internalRequests =
+            new ConcurrentHashMap<>();
 
     private volatile Process process;
     private volatile BufferedWriter stdin;
@@ -171,6 +177,8 @@ public final class CodexAppServerBridge implements AutoCloseable {
         synchronized (writeLock) {
             this.stdin = null;
         }
+        IOException disconnected = new IOException("Codex app-server disconnected");
+        internalRequests.values().forEach(future -> future.completeExceptionally(disconnected));
         appendLog("[bridge] codex app-server exited with code " + code);
         notifyState(false, "exit=" + code);
         if (!closed.get()) {
@@ -187,6 +195,7 @@ public final class CodexAppServerBridge implements AutoCloseable {
                     handleInitResponse(line);
                     continue;
                 }
+                if (line.contains("\"" + INTERNAL_ID_PREFIX) && consumeInternalResponse(line)) continue;
                 for (MessageListener listener : listeners) {
                     try {
                         listener.onMessage(line);
@@ -199,6 +208,39 @@ public final class CodexAppServerBridge implements AutoCloseable {
             if (!closed.get()) {
                 appendLog("[bridge] stdout closed: " + e.getMessage());
             }
+        }
+    }
+
+    private boolean consumeInternalResponse(String line) {
+        try {
+            JSONObject message = new JSONObject(line);
+            String id = message.optString("id");
+            if (!id.startsWith(INTERNAL_ID_PREFIX) || message.has("method")) return false;
+            CompletableFuture<JSONObject> future = internalRequests.remove(id);
+            if (future != null) {
+                JSONObject result = message.optJSONObject("result");
+                if (result != null) future.complete(result);
+                else future.completeExceptionally(new IOException("Local account request failed"));
+            }
+            // Late responses may contain credentials even after the caller timed out.
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    JSONObject requestInternal(String method, JSONObject params) throws Exception {
+        if (!isAlive() || !isInitialized()) throw new IOException("Codex app-server unavailable");
+        String id = INTERNAL_ID_PREFIX + UUID.randomUUID();
+        CompletableFuture<JSONObject> future = new CompletableFuture<>();
+        internalRequests.put(id, future);
+        try {
+            JSONObject request = new JSONObject().put("jsonrpc", "2.0").put("id", id)
+                    .put("method", method).put("params", params);
+            if (!sendRaw(request.toString())) throw new IOException("Could not reach Codex app-server");
+            return future.get(5, TimeUnit.SECONDS);
+        } finally {
+            internalRequests.remove(id);
         }
     }
 

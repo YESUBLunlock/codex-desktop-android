@@ -8,6 +8,11 @@
 
   const shimLog = [];
   const lastErrors = [];
+  let rendererReady = false;
+  function reportRendererStatus(stage) {
+    window.CodexAndroid?.reportRendererStatus?.(stage);
+  }
+  reportRendererStatus('shim');
   window.__codexShimLog = shimLog;
   function record(kind, detail) {
     const entry = `[${new Date().toISOString().slice(11, 19)}] ${kind}: ${typeof detail === 'string' ? detail : JSON.stringify(detail).slice(0, 260)}`;
@@ -49,7 +54,9 @@
   }
 
   // ---- Mirror official preload.js document dataset bootstrap ----
-  const storedTheme = localStorage.getItem('codex_mobile_theme') ||
+  let themePreference;
+  try { themePreference = localStorage.getItem('codex_mobile_theme'); } catch {}
+  const storedTheme = themePreference ||
     (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
   function applyDocAttrs(root) {
     if (!root) return;
@@ -91,33 +98,47 @@
 
   // ---- Local WebSocket connection to native codex app-server ----
   let ws = null;
-  let wsOpen = false;
   let backendReady = false;
   let canQueueBeforeReady = true;
   let nextRpcId = 100000;
   const outQueue = [];
-  const inflightHostIds = new Map();
-  const pendingRpcPromises = new Map();
+  const pendingRequests = new Map();
   const managerNotifListeners = new Set();
+  const connectionListeners = new Set();
+  let connectionState = { state: 'connecting', appServerVersion: null, error: null,
+    progress: null, sshAuthenticationRetryAt: null, transport: 'stdio' };
+
+  function updateConnection(state, reason = null) {
+    connectionState = { ...connectionState, state,
+      appServerVersion: state === 'connected' ? CODEX_VERSION : connectionState.appServerVersion,
+      error: reason === null ? null : { code: 'connection-failed', message: reason } };
+    for (const listener of connectionListeners) listener(connectionState);
+  }
+
+  function settleRequest(id, response) {
+    const pending = pendingRequests.get(id);
+    if (!pending) return;
+    pendingRequests.delete(id);
+    clearTimeout(pending.timer);
+    const index = outQueue.findIndex(req => req.id === id);
+    if (index !== -1) outQueue.splice(index, 1);
+    pending.complete(response);
+  }
 
   function disconnectBackend(reason) {
-    if (backendReady) {
+    const wasReady = backendReady;
+    backendReady = false;
+    canQueueBeforeReady = false;
+    updateConnection('disconnected', reason);
+    if (wasReady) {
       emitToView({ type: 'codex-app-server-connection-changed', hostId: 'local',
         state: 'disconnected', progress: null, error: reason || 'App-server disconnected',
         sshAuthenticationRetryAt: null, transport: 'stdio' });
     }
-    backendReady = false;
-    canQueueBeforeReady = false;
-    for (const [id, pending] of pendingRpcPromises) {
-      pending.reject(new Error(reason || 'App-server disconnected'));
-    }
-    pendingRpcPromises.clear();
-    for (const [id, hostId] of inflightHostIds) {
-      emitToView({ type: 'mcp-response', hostId, message: { jsonrpc: '2.0', id,
-        error: { code: -32000, message: reason || 'App-server disconnected' } }, receivedAtMs: Date.now() });
-    }
-    inflightHostIds.clear();
     outQueue.length = 0;
+    for (const id of pendingRequests.keys()) {
+      settleRequest(id, { error: { code: -32000, message: reason || 'App-server disconnected' } });
+    }
   }
 
   function sendJsonRpc(obj, queueDuringStartup = false) {
@@ -132,23 +153,27 @@
     return false;
   }
 
-  function requestJsonRpc(method, params, explicitId) {
-    const id = explicitId !== undefined ? explicitId : (++nextRpcId);
+  // Cap'n Web and legacy renderer messages may reuse request IDs independently.
+  // Give every outgoing request a transport ID and reply only to its caller.
+  function forwardJsonRpc(method, params, complete) {
+    const id = ++nextRpcId;
+    const fail = (message) => settleRequest(id, { error: { code: -32000, message } });
+    const timer = setTimeout(() => fail('App-server request timed out: ' + method), 30000);
+    pendingRequests.set(id, { complete, timer });
+    try {
+      if (sendJsonRpc({ jsonrpc: '2.0', id, method, params: params ?? {} }, true)) return;
+    } catch (error) {
+      record('rpc_send_error', String(error));
+    }
+    fail('App-server unavailable: ' + method);
+  }
+
+  function requestJsonRpc(method, params) {
     return new Promise((resolve, reject) => {
-      pendingRpcPromises.set(id, { resolve, reject });
-      if (!sendJsonRpc({ jsonrpc: '2.0', id, method, params: params !== undefined ? params : {} }, true)) {
-        pendingRpcPromises.delete(id);
-        reject(new Error('App-server unavailable: ' + method));
-        return;
-      }
-      setTimeout(() => {
-        if (pendingRpcPromises.has(id)) {
-          pendingRpcPromises.delete(id);
-          const index = outQueue.findIndex(req => req.id === id);
-          if (index !== -1) outQueue.splice(index, 1);
-          reject(new Error('App-server request timed out: ' + method));
-        }
-      }, 30000);
+      forwardJsonRpc(method, params, ({ error, result }) => {
+        if (error) reject(Object.assign(new Error(error.message || 'RPC error'), error));
+        else resolve(result);
+      });
     });
   }
 
@@ -177,7 +202,6 @@
     ws = new WebSocket(url);
 
     ws.onopen = () => {
-      wsOpen = true;
       record('ws', 'connected to native codex app-server');
     };
 
@@ -191,7 +215,15 @@
           if (!backendReady) {
             backendReady = true;
             canQueueBeforeReady = false;
-            while (outQueue.length > 0) ws.send(JSON.stringify(outQueue.shift()));
+            reportRendererStatus('backend');
+            try {
+              while (outQueue.length > 0) ws.send(JSON.stringify(outQueue.shift()));
+            } catch {
+              disconnectBackend('WebSocket could not send queued requests');
+              ws.close();
+              return;
+            }
+            updateConnection('connected');
             broadcastConnected();
           }
         } else if (!msg.alive || backendReady) {
@@ -201,20 +233,7 @@
       }
 
       if (msg.id !== undefined && !msg.method) {
-        const pending = pendingRpcPromises.get(msg.id);
-        if (pending) {
-          pendingRpcPromises.delete(msg.id);
-          if (msg.error) pending.reject(Object.assign(new Error(msg.error.message || 'RPC error'), msg.error));
-          else pending.resolve(msg.result);
-        }
-        const hostId = inflightHostIds.get(msg.id) || 'local';
-        inflightHostIds.delete(msg.id);
-        emitToView({
-          type: 'mcp-response',
-          hostId,
-          message: msg,
-          receivedAtMs: Date.now(),
-        });
+        settleRequest(msg.id, msg);
         return;
       }
 
@@ -245,7 +264,6 @@
     };
 
     ws.onclose = () => {
-      wsOpen = false;
       disconnectBackend('WebSocket disconnected');
       record('ws', 'disconnected, reconnecting...');
       setTimeout(connectBridgeWs, 1500);
@@ -295,10 +313,11 @@
   }
 
   // ---- Proxy CORS-free fetch helper ----
-  async function proxyHttpRequest(opts) {
+  async function proxyHttpRequest(opts, signal) {
     const resp = await fetch('/api/proxy-fetch?token=' + encodeURIComponent(TOKEN), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Codex-Token': TOKEN },
+      signal,
       body: JSON.stringify({
         url: opts.url,
         method: opts.method || 'GET',
@@ -306,13 +325,14 @@
         body: typeof opts.body === 'string' ? opts.body : (opts.body ? JSON.stringify(opts.body) : undefined),
       }),
     });
-    return await resp.json();
+    const result = await resp.json();
+    return { ...result, status: result.status ?? resp.status };
   }
 
   async function handleRendererFetch(msg) {
     const requestId = msg.requestId;
     try {
-      const data = await proxyHttpRequest(msg);
+      const data = await proxyHttpRequest(msg, AbortSignal.timeout(50000));
       if (data.ok || (data.status >= 200 && data.status < 400)) {
         emitToView({
           type: 'fetch-response',
@@ -355,18 +375,17 @@
         super();
         this._onDispose = onDispose;
       }
-      dispose() { if (this._onDispose) this._onDispose(); }
-      [Symbol.dispose]() { if (this._onDispose) this._onDispose(); }
+      dispose() {
+        const onDispose = this._onDispose;
+        this._onDispose = null;
+        onDispose?.();
+      }
+      [Symbol.dispose]() { this.dispose(); }
     }
 
     class TelemetryService extends RpcTarget {
       log() {}
       flush() {}
-    }
-
-    class StartupService extends RpcTarget {
-      whenReady() { return null; }
-      isSentryEnabled() { return false; }
     }
 
     class ExecutionHostsService extends RpcTarget {
@@ -397,22 +416,26 @@
     }
 
     class HttpFetchService extends RpcTarget {
+      #requests = new Map();
       async fetch(requestId, opts) {
+        const controller = new AbortController();
+        this.#requests.set(requestId, controller);
         try {
-          const data = await proxyHttpRequest(opts || {});
-          const status = Number(data.status) || 200;
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(50000)]);
+          const data = await proxyHttpRequest(opts || {}, signal);
+          const status = Number(data.status) || 0;
           const headers = new Headers(data.headers || {});
           const bodyStr = typeof data.body === 'string' ? data.body : '';
           if (status >= 200 && status < 400) {
             return {
-              response: new Response(bodyStr, { status, headers }),
+              response: new Response([204, 205, 304].includes(status) ? null : bodyStr, { status, headers }),
             };
           }
           return {
             error: data.error || ('HTTP ' + status),
             status,
             responseStatus: status,
-            errorKind: 'http',
+            errorKind: status === 0 ? 'network' : 'http',
             requestIds: {},
           };
         } catch (e) {
@@ -422,9 +445,13 @@
             errorKind: 'network',
             requestIds: {},
           };
+        } finally {
+          if (this.#requests.get(requestId) === controller) this.#requests.delete(requestId);
         }
       }
-      async cancel() {}
+      cancel(requestId) {
+        this.#requests.get(requestId)?.abort();
+      }
     }
 
     class DesktopWindowService extends RpcTarget {
@@ -470,7 +497,7 @@
     class AppServerService extends RpcTarget {
       async request(payload) {
         const req = (payload && (payload.request || payload)) || {};
-        return await requestJsonRpc(req.method, req.params, req.id);
+        return await requestJsonRpc(req.method, req.params);
       }
       async respond(payload) {
         const resp = payload && (payload.response || payload);
@@ -481,20 +508,78 @@
       async abandon() {}
     }
 
+    class AppServerLifecycleService extends RpcTarget {
+      subscribeConnectionState(callback) {
+        const listener = callback.dup();
+        const notify = (snapshot) => Promise.resolve()
+          .then(() => listener('local', snapshot)).catch(() => {});
+        connectionListeners.add(notify);
+        notify(connectionState);
+        return new DisposableHandle(() => {
+          connectionListeners.delete(notify);
+          listener[Symbol.dispose]();
+        });
+      }
+      restart() {
+        if (!window.CodexAndroid?.restartBackend) throw new Error('Android backend restart unavailable');
+        return new Promise((resolve, reject) => {
+          let sameProcess = backendReady;
+          const listener = ({ state }) => {
+            if (state !== 'connected') {
+              sameProcess = false;
+            } else if (!sameProcess) {
+              clearTimeout(timer);
+              connectionListeners.delete(listener);
+              resolve();
+            }
+          };
+          const timer = setTimeout(() => {
+            connectionListeners.delete(listener);
+            reject(new Error('Codex backend did not restart in time'));
+          }, 20000);
+          connectionListeners.add(listener);
+          try {
+            window.CodexAndroid.restartBackend();
+          } catch (error) {
+            clearTimeout(timer);
+            connectionListeners.delete(listener);
+            reject(error);
+          }
+        });
+      }
+      getThreadPrewarmPolicy() { return null; }
+    }
+
     class WorkspaceFilesService extends RpcTarget {
       async listDirectory(req) {
-        const dirPath = (req && (req.path || req.directoryPath || req.root)) || PROJECTS_PATH || HOME_PATH;
-        try {
-          const r = await fetch('/api/fs/list?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(dirPath));
-          const j = await r.json();
-          return { entries: (j.items || []).map(e => ({ name: e.name, path: e.path, isDirectory: !!e.isDir })) };
-        } catch {
-          return { entries: [] };
-        }
+        const workspaceRoot = req?.workspaceRoot || req?.root || PROJECTS_PATH || HOME_PATH;
+        const directory = req?.path ?? req?.directoryPath ?? '';
+        const dirPath = directory.startsWith('/') ? directory : workspaceRoot + '/' + directory;
+        const r = await fetch('/api/fs/list?token=' + encodeURIComponent(TOKEN) + '&path=' + encodeURIComponent(dirPath));
+        if (!r.ok) throw new Error('Could not read directory (HTTP ' + r.status + ')');
+        const j = await r.json();
+        return {
+          workspaceRoot,
+          directoryPath: j.path,
+          parentPath: j.parent,
+          entries: j.items.map(e => ({
+            name: e.name, path: e.path, type: e.type, isDirectory: !!e.isDir, isSymlink: !!e.isSymlink,
+          })),
+        };
       }
       async findExistingPaths(req) {
         const paths = (req && req.paths) || [];
-        return { existingPaths: paths };
+        const checks = await Promise.all(paths.map(async (path) => {
+          if (typeof path !== 'string' || !path.startsWith('/')) return null;
+          try {
+            await requestJsonRpc('fs/getMetadata', { path });
+            return path;
+          } catch (error) {
+            if (error.code === -32603 && /\bos error (2|20)\b/.test(error.message)) return null;
+            throw error;
+          }
+        }));
+        return { existingPaths: checks.filter(path => path !== null) };
       }
     }
 
@@ -539,9 +624,14 @@
     }
 
     class RendererLifecycleService extends RpcTarget {
-      ready() {}
-      markReady() {}
-      markFirstContentVisible() {}
+      ready() {
+        if (rendererReady) return;
+        rendererReady = true;
+        reportRendererStatus('ready');
+        if (backendReady) broadcastConnected();
+      }
+      markReady() { this.ready(); }
+      markFirstContentVisible() { this.ready(); }
     }
 
     // The desktop renderer calls methods on the returned RPC capability, not
@@ -672,10 +762,13 @@
     }
 
     class AccountInfoService extends RpcTarget {
-      async readAccountInfo() {
+      async readAccountInfo(refreshToken = false) {
         // The desktop renderer needs identity metadata, not the bearer token.
         // The app-server returns the user and workspace IDs in the same snapshot.
-        const [snapshot, status] = await Promise.all([readAccount(), readAuthStatus()]);
+        const snapshot = refreshToken === true
+          ? await requestJsonRpc('account/read', { refreshToken: true })
+          : await readAccount();
+        const status = await readAuthStatus();
         const authMethod = status.authMethod ?? null;
         const account = snapshot.account;
         const hasChatGptToken = account?.type === 'chatgpt'
@@ -685,6 +778,7 @@
           data: {
             accountId: hasChatGptToken ? (snapshot.workspaceRouting?.chatgptAccountId ?? null) : null,
             userId: hasChatGptToken ? (snapshot.userId ?? null) : null,
+            authenticatedUserId: hasChatGptToken ? (snapshot.userId ?? null) : null,
             email: hasChatGptToken ? (account.email ?? null) : null,
             plan: hasChatGptToken ? (account.planType ?? null) : null,
             authMethod,
@@ -710,7 +804,7 @@
         return await requestJsonRpc('account/login/start', { type: 'apiKey', apiKey: key });
       }
       async logout() {
-        try { await requestJsonRpc('account/logout', {}); } catch {}
+        await requestJsonRpc('account/logout', {});
       }
       createChatGptLoginSession(options = {}) {
         const params = { type: 'chatgpt' };
@@ -727,7 +821,8 @@
       }
       async createGatewayOAuthLoginSession() { return null; }
       subscribeAuthStatus(cb) {
-        const notify = (status) => Promise.resolve().then(() => cb(status)).catch(() => {});
+        const listener = cb.dup();
+        const notify = (status) => Promise.resolve().then(() => listener(status)).catch(() => {});
         const entry = {
           methods: ['account/updated'],
           listener: ({ params }) => notify({ authMethod: params.authMode ?? null }),
@@ -739,7 +834,10 @@
               return notify({ authMethod: r?.authMethod ?? null, requiresOpenaiAuth: r?.requiresOpenaiAuth ?? true });
             }
           }, () => {});
-        return new DisposableHandle(() => managerNotifListeners.delete(entry));
+        return new DisposableHandle(() => {
+          managerNotifListeners.delete(entry);
+          listener[Symbol.dispose]();
+        });
       }
       async readConfigValues(params) {
         try {
@@ -761,9 +859,14 @@
       subscribe(opts) {
         if (opts && opts.type === 'notification' && typeof opts.listener === 'function') {
           const methods = typeof opts.methods === 'string' ? [opts.methods] : (Array.isArray(opts.methods) ? opts.methods : null);
-          const entry = { methods, listener: opts.listener };
+          const listener = opts.listener.dup();
+          const entry = { methods, listener: (...args) => Promise.resolve()
+            .then(() => listener(...args)).catch(() => {}) };
           managerNotifListeners.add(entry);
-          return new DisposableHandle(() => managerNotifListeners.delete(entry));
+          return new DisposableHandle(() => {
+            managerNotifListeners.delete(entry);
+            listener[Symbol.dispose]();
+          });
         }
         return new DisposableHandle();
       }
@@ -790,7 +893,7 @@
       async updateLegacyEnvironmentConnection() {}
       async request(req) {
         const r = req || {};
-        return await requestJsonRpc(r.method, r.params, r.id);
+        return await requestJsonRpc(r.method, r.params);
       }
       async sendRequest(method, params) {
         return await requestJsonRpc(method, params || {});
@@ -826,7 +929,9 @@
         return {
           desktopRpc: { family: 'public', apiVersion: 18, minimumApiVersion: 5 },
           windowAppServerEvents: 'all',
-          startup: new StartupService(),
+          // Android loads this page after native startup. Omit the optional
+          // Electron startup capability so the webview mounts without its
+          // separate startup overlay and moveBefore() dependency.
           executionHosts: new ExecutionHostsService(),
           executionPaths: new ExecutionPathsService(),
           appInfo: new AppInfoService(),
@@ -835,6 +940,7 @@
           desktopApplication: new DesktopApplicationService(),
           openIn: new OpenInService(),
           appServer: new AppServerService(),
+          appServerLifecycle: new AppServerLifecycleService(),
           appServerManagers: new AppServerManagersService(),
           accountInfo: new AccountInfoService(),
           workspaceFiles: new WorkspaceFilesService(),
@@ -853,7 +959,7 @@
     const { RpcTarget } = Capn;
     class AppServerManager extends RpcTarget {
       async request(req) {
-        return await requestJsonRpc(req.method, req.params, req.id);
+        return await requestJsonRpc(req.method, req.params);
       }
       async notify(method, params) {
         sendJsonRpc({ jsonrpc: '2.0', method, params: params || {} });
@@ -874,21 +980,14 @@
     switch (type) {
       case 'mcp-request': {
         const req = msg.request || msg.message || msg;
-        if (req && req.id !== undefined) {
-          inflightHostIds.set(req.id, msg.hostId || 'local');
+        if (req.id === undefined) {
+          sendJsonRpc({ jsonrpc: '2.0', method: req.method, params: req.params ?? {} });
+          return;
         }
-        const accepted = sendJsonRpc({
-          jsonrpc: '2.0',
-          id: req.id,
-          method: req.method,
-          params: req.params !== undefined ? req.params : {},
-        }, true);
-        if (!accepted && req.id !== undefined) {
-          inflightHostIds.delete(req.id);
-          emitToView({ type: 'mcp-response', hostId: msg.hostId || 'local', message: {
-            jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'App-server unavailable' }
-          }, receivedAtMs: Date.now() });
-        }
+        forwardJsonRpc(req.method, req.params, (response) => {
+          emitToView({ type: 'mcp-response', hostId: msg.hostId || 'local',
+            message: { ...response, jsonrpc: '2.0', id: req.id }, receivedAtMs: Date.now() });
+        });
         return;
       }
       case 'mcp-response': {
@@ -998,6 +1097,7 @@
       if (port && window.__CodexCapnWeb && window.__CodexCapnWeb.newMessagePortRpcSession) {
         const target = createAppHostRpcTarget();
         window.__CodexCapnWeb.newMessagePortRpcSession(port, target);
+        reportRendererStatus('rpc');
         record('rpc', 'connect-app-host attached (CapnWeb)');
       }
     } else if (t === 'codex_desktop:connect-app-server-manager') {

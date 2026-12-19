@@ -100,20 +100,58 @@ function startBridge(t) {
 test('the desktop account-info service reads genuine account identity without requesting a token', async (t) => {
   const { call, take, deliver } = startBridge(t);
   const info = call('renderer.services.accountInfo.readAccountInfo()');
-  const [account, status] = await Promise.all([take('account/read'), take('getAuthStatus')]);
-  assert.deepEqual(status.params, { includeToken: false, refreshToken: false });
+  const account = await take('account/read');
   deliver({ id: account.id, result: {
     account: { type: 'chatgpt', email: 'test@example.invalid', planType: 'plus' },
     userId: 'test-user', workspaceRouting: { chatgptAccountId: 'test-workspace' },
   } });
+  const status = await take('getAuthStatus');
+  assert.deepEqual(status.params, { includeToken: false, refreshToken: false });
   deliver({ id: status.id, result: { authMethod: 'chatgpt', requiresOpenaiAuth: true } });
   assert.deepEqual(JSON.parse(JSON.stringify(await info)), {
     status: 'ready',
     data: {
-      accountId: 'test-workspace', userId: 'test-user', email: 'test@example.invalid',
+      accountId: 'test-workspace', userId: 'test-user', authenticatedUserId: 'test-user', email: 'test@example.invalid',
       plan: 'plus', authMethod: 'chatgpt', hasChatGptToken: true,
     },
   });
+});
+
+test('desktop RPC and legacy messages have independent request IDs and response paths', async (t) => {
+  const { call, take, deliver, events } = startBridge(t);
+  const desktop = call('renderer.services.appServer.request({id:7,method:"config/read"})');
+  await call('electronBridge.sendMessageFromView({type:"mcp-request", request:{id:7,method:"thread/list"}})');
+  const [config, threads] = await Promise.all([take('config/read'), take('thread/list')]);
+  assert.notEqual(config.id, threads.id);
+  deliver({ id: threads.id, result: { data: [] } });
+  deliver({ id: config.id, result: { config: {} } });
+  assert.deepEqual(JSON.parse(JSON.stringify(await desktop)), { config: {} });
+  assert.deepEqual(events.filter(e => e.type === 'mcp-response').map(e => e.message.id), [7]);
+});
+
+test('a late renderer subscription receives the current app-server version and reconnects', async (t) => {
+  const { call, deliver } = startBridge(t);
+  await call('lifecycleSnapshots = []');
+  await call('lifecycleSubscription = renderer.services.appServerLifecycle.subscribeConnectionState((host, state) => lifecycleSnapshots.push([host, state.state, state.appServerVersion]))');
+  async function expectStates(expected) {
+    for (let i = 0; i < 100; i++) {
+      const states = JSON.parse(await call('JSON.stringify(lifecycleSnapshots)'));
+      if (states.length >= expected.length) {
+        assert.deepEqual(states, expected);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail('Did not receive the expected connection snapshots');
+  }
+  await expectStates([['local', 'connected', '0.178.0']]);
+  deliver({ type: 'bridge_status', alive: false, initialized: false, reason: 'exit=1' });
+  deliver({ type: 'bridge_status', alive: true, initialized: true });
+  await expectStates([
+    ['local', 'connected', '0.178.0'],
+    ['local', 'disconnected', '0.178.0'],
+    ['local', 'connected', '0.178.0'],
+  ]);
 });
 
 test('an account read failure reaches the renderer without masquerading as logout', async (t) => {
