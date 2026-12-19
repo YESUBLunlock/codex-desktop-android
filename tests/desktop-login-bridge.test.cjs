@@ -20,6 +20,7 @@ function startBridge(t) {
   }
   const ctx = vm.createContext({
     console: { error() {} }, location, URL, URLSearchParams, WebSocket, Symbol, Date,
+    crypto, DOMException, __CODEX_PROJECTS__: '/app/projects',
     MessageEvent: class { constructor(type, init) { this.type = type; this.data = init.data; } },
     Headers, Request, Response, Blob, FormData, AbortController, TextEncoder, TextDecoder, ReadableStream, WritableStream,
     performance, screen: {}, document: { documentElement: { dataset: {} } },
@@ -152,6 +153,47 @@ test('a late renderer subscription receives the current app-server version and r
     ['local', 'disconnected', '0.178.0'],
     ['local', 'connected', '0.178.0'],
   ]);
+});
+
+test('projectless workspace creation returns a waitable RPC and real split paths', async (t) => {
+  const { call, take, deliver } = startBridge(t);
+  const paths = call('renderer.services.projectlessThreads.createPaths({createSplitDirectories:true}).wait()');
+  const workspace = await take('fs/createDirectory');
+  assert.match(workspace.params.path, /^\/app\/projects\/chat-[0-9a-f-]+\/workspace$/);
+  assert.equal(workspace.params.recursive, true);
+  deliver({ id: workspace.id, result: {} });
+  const outputs = await take('fs/createDirectory');
+  const root = workspace.params.path.slice(0, -'/workspace'.length);
+  assert.equal(outputs.params.path, root + '/outputs');
+  deliver({ id: outputs.id, result: {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(await paths)), {
+    workspaceRoot: root, cwd: workspace.params.path, outputDirectory: outputs.params.path,
+  });
+});
+
+test('opening message reaches the backend with the active workspace and permissions', async (t) => {
+  const { call, take, deliver } = startBridge(t);
+  const input = [{ type: 'text', text: 'local fixture', text_elements: [] }];
+  const sandboxPolicy = { type: 'readOnly', networkAccess: false };
+  const started = call(`renderer.services.appServerManagers.open("local").manager.startConversation(${JSON.stringify({
+    cwd: '/app/projects/chat', input, permissionsConfig: { sandboxPolicy, approvalPolicy: 'on-request' },
+    collaborationMode: { mode: 'default', settings: { model: 'fixture-model', reasoning_effort: 'low' } },
+    clientUserMessageId: 'client-message', turnTrigger: 'composer',
+  })})`);
+  const thread = await take('thread/start');
+  assert.deepEqual(thread.params, {
+    cwd: '/app/projects/chat', model: 'fixture-model', sandbox: 'read-only', approvalPolicy: 'on-request',
+  });
+  deliver({ id: thread.id, result: { thread: { id: 'test-thread', cwd: '/app/projects/chat' } } });
+  const turn = await take('turn/start');
+  assert.deepEqual(turn.params, {
+    threadId: 'test-thread', cwd: '/app/projects/chat', input, clientUserMessageId: 'client-message',
+    turnTrigger: 'composer', model: 'fixture-model', effort: 'low', sandboxPolicy, approvalPolicy: 'on-request',
+  });
+  deliver({ id: turn.id, result: { turn: { id: 'test-turn' } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(await started)), {
+    status: 'created', conversationId: 'test-thread', firstTurn: { status: 'accepted', turnId: 'test-turn' },
+  });
 });
 
 test('an account read failure reaches the renderer without masquerading as logout', async (t) => {

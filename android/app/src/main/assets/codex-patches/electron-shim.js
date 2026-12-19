@@ -105,6 +105,7 @@
   const pendingRequests = new Map();
   const managerNotifListeners = new Set();
   const connectionListeners = new Set();
+  const startedThreads = new Map();
   let connectionState = { state: 'connecting', appServerVersion: null, error: null,
     progress: null, sshAuthenticationRetryAt: null, transport: 'stdio' };
 
@@ -129,6 +130,7 @@
     const wasReady = backendReady;
     backendReady = false;
     canQueueBeforeReady = false;
+    startedThreads.clear();
     updateConnection('disconnected', reason);
     if (wasReady) {
       emitToView({ type: 'codex-app-server-connection-changed', hostId: 'local',
@@ -247,6 +249,10 @@
       }
 
       if (msg.method) {
+        const thread = startedThreads.get(msg.params?.threadId);
+        if (thread && (msg.method === 'turn/started' || msg.method === 'turn/completed')) {
+          thread.latestTurnId = msg.params?.turn?.id ?? thread.latestTurnId;
+        }
         managerNotifListeners.forEach((entry) => {
           try {
             if (!entry.methods || entry.methods.includes(msg.method)) {
@@ -547,7 +553,7 @@
           }
         });
       }
-      getThreadPrewarmPolicy() { return null; }
+      getThreadPrewarmPolicy() { return 'disabled'; }
     }
 
     class WorkspaceFilesService extends RpcTarget {
@@ -583,9 +589,39 @@
       }
     }
 
+    class ProjectlessPathsRequest extends RpcTarget {
+      #result;
+      #disposed = false;
+
+      constructor(root, splitDirectories) {
+        super();
+        this.root = root;
+        this.splitDirectories = splitDirectories;
+      }
+      async #create() {
+        const workspaceRoot = this.root.replace(/\/$/, '') + '/chat-' + crypto.randomUUID();
+        const cwd = this.splitDirectories ? workspaceRoot + '/workspace' : workspaceRoot;
+        const outputDirectory = this.splitDirectories ? workspaceRoot + '/outputs' : cwd;
+        await requestJsonRpc('fs/createDirectory', { path: cwd, recursive: true });
+        if (outputDirectory !== cwd) {
+          await requestJsonRpc('fs/createDirectory', { path: outputDirectory, recursive: true });
+        }
+        return { workspaceRoot, cwd, outputDirectory };
+      }
+      wait() {
+        if (this.#disposed) throw new DOMException('The workspace request was cancelled', 'AbortError');
+        return this.#result ??= this.#create();
+      }
+      [Symbol.dispose]() { this.#disposed = true; }
+    }
+
     class ProjectlessThreadsService extends RpcTarget {
       readWorkspaceRoot() { return PROJECTS_PATH || HOME_PATH || '/'; }
-      createPaths() { return { workspaceRoot: PROJECTS_PATH || HOME_PATH || '/' }; }
+      createPaths(options = {}) {
+        const root = PROJECTS_PATH || HOME_PATH;
+        if (!root) throw new Error('Android workspace directory unavailable');
+        return new ProjectlessPathsRequest(root, options.createSplitDirectories === true);
+      }
     }
 
     // Matches Wbxh (read/write) + desktop atom persistence (subscribePersistedAtoms/updatePersistedAtom)
@@ -891,6 +927,94 @@
       listThreadGeneratedImages() { return []; }
       listTurnsTouchingFile() { return []; }
       async updateLegacyEnvironmentConnection() {}
+      prewarmConversation() { return null; }
+      getCachedConversationMetadata(id) { return startedThreads.get(id) ?? null; }
+      async setThreadTitle(id, name, options = {}) {
+        const thread = startedThreads.get(id);
+        if (options.onlyIfUntitled && thread?.title) return;
+        await requestJsonRpc('thread/name/set', { threadId: id, name });
+        if (thread) thread.title = name;
+      }
+      async startConversation(params, options = {}) {
+        if (this._hostId !== 'local') throw new Error('Only the local Android backend is available');
+        const { requestOwner, assertRequestCurrent, afterConversationCreated, onSettled, onFirstTurnReady } = options;
+        const checkCurrent = async () => {
+          if (requestOwner) {
+            const account = await readAccount();
+            if (account.workspaceRouting?.chatgptAccountId !== requestOwner.accountId
+                || account.userId !== requestOwner.userId) {
+              throw new Error('The signed-in account changed before dispatch');
+            }
+          }
+          await assertRequestCurrent?.();
+        };
+        const { cwd, input, collaborationMode, serviceTier, clientUserMessageId, turnTrigger } = params;
+        if (typeof cwd !== 'string' || !cwd.startsWith('/') || !Array.isArray(input)) {
+          throw new Error('A local workspace and message input are required');
+        }
+        if (params.attachments?.length || params.commentAttachments?.length || params.responseItems?.length
+            || params.mcpAppModelContextAttachments?.length || params.sideConversation
+            || (collaborationMode?.mode && collaborationMode.mode !== 'default')) {
+          throw new Error('This Android bridge supports basic local conversations only');
+        }
+        const settings = collaborationMode?.settings;
+        const model = settings?.model ?? params.model;
+        const permission = params.useAppServerPermissionDefault ? null : params.permissionsConfig;
+        const sandboxPolicy = permission?.sandboxPolicy;
+        const sandbox = { readOnly: 'read-only', workspaceWrite: 'workspace-write',
+          dangerFullAccess: 'danger-full-access' }[sandboxPolicy?.type];
+        if (sandboxPolicy && typeof sandbox !== 'string') {
+          throw new Error('This Android backend does not support the selected sandbox');
+        }
+        const approval = {
+          approvalPolicy: permission?.approvalPolicy,
+          approvalsReviewer: permission?.approvalsReviewer ?? params.approvalsReviewer,
+        };
+        let conversationId;
+        let result;
+        try {
+          await checkCurrent();
+          const { thread } = await requestJsonRpc('thread/start', {
+            cwd, model, serviceTier, sandbox, ...approval,
+          });
+          conversationId = thread.id;
+          startedThreads.set(conversationId, {
+            title: thread.name ?? null, cwd: thread.cwd || cwd, modelProvider: thread.modelProvider ?? null,
+            latestModel: thread.model ?? model ?? null, latestTurnId: null, historyAttached: false,
+            ephemeral: thread.ephemeral === true, threadSource: thread.threadSource,
+          });
+          await afterConversationCreated?.(conversationId);
+          if (input.length === 0) {
+            result = { status: 'created', conversationId, firstTurn: { status: 'not-requested' } };
+          } else {
+            await checkCurrent();
+            try {
+              await onFirstTurnReady?.({ conversationId, cwd: thread.cwd || cwd, prewarm: null });
+            } catch (error) {
+              captureError(error);
+            }
+            const { turn } = await requestJsonRpc('turn/start', {
+              threadId: conversationId, cwd: thread.cwd || cwd, input, clientUserMessageId, turnTrigger,
+              model, effort: settings?.reasoning_effort, serviceTier, sandboxPolicy, ...approval,
+            });
+            const metadata = startedThreads.get(conversationId);
+            if (metadata) metadata.latestTurnId = turn.id;
+            result = { status: 'created', conversationId, firstTurn: { status: 'accepted', turnId: turn.id } };
+          }
+        } catch (error) {
+          if (!conversationId) throw error;
+          result = { status: 'created', conversationId, firstTurn: { status: 'not-started', message: error.message } };
+        }
+        try {
+          await onSettled?.(result);
+        } catch (error) {
+          captureError(error);
+        }
+        return result;
+      }
+      async readConfigValues(params) {
+        return (await requestJsonRpc('config/read', params ?? {})).config;
+      }
       async request(req) {
         const r = req || {};
         return await requestJsonRpc(r.method, r.params);
@@ -947,6 +1071,9 @@
           projectlessThreads: new ProjectlessThreadsService(),
           applicationState: new ApplicationStateService(),
           rendererLifecycle: new RendererLifecycleService(),
+          // The renderer probes optional auto-resolution methods after
+          // opening a conversation. Android leaves approvals to the user.
+          requestUserInputAutoResolution: {},
         };
       }
     }
