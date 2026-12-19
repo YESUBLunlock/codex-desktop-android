@@ -859,18 +859,35 @@
       subscribeAuthStatus(cb) {
         const listener = cb.dup();
         const notify = (status) => Promise.resolve().then(() => listener(status)).catch(() => {});
+        let active = true;
+        let revision = 0;
+        const refresh = async () => {
+          const ticket = ++revision;
+          try {
+            const status = await readAuthStatus();
+            if (active && ticket === revision) {
+              await notify({ authMethod: status.authMethod ?? null,
+                requiresOpenaiAuth: status.requiresOpenaiAuth ?? true });
+            }
+          } catch {}
+        };
         const entry = {
           methods: ['account/updated'],
-          listener: ({ params }) => notify({ authMethod: params.authMode ?? null }),
+          listener: ({ params }) => {
+            ++revision;
+            return notify({ authMethod: params.authMode ?? null });
+          },
+        };
+        const onConnection = ({ state }) => {
+          if (state === 'connected') void refresh();
+          else ++revision;
         };
         managerNotifListeners.add(entry);
-        readAuthStatus()
-          .then((r) => {
-            if (managerNotifListeners.has(entry)) {
-              return notify({ authMethod: r?.authMethod ?? null, requiresOpenaiAuth: r?.requiresOpenaiAuth ?? true });
-            }
-          }, () => {});
+        connectionListeners.add(onConnection);
+        onConnection(connectionState);
         return new DisposableHandle(() => {
+          active = false;
+          connectionListeners.delete(onConnection);
           managerNotifListeners.delete(entry);
           listener[Symbol.dispose]();
         });

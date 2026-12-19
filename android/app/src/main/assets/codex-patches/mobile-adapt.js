@@ -24,6 +24,39 @@
   let frameRequest = 0;
   let backdrop;
   let dispatchingOverlayBack = false;
+  let loadingTimer = null;
+  let reportedLoader = null;
+
+  function blockingLoader() {
+    // The renderer also shows a full-page spinner during onboarding and
+    // route transitions, after its initial ready signal.
+    return Array.from(document.querySelectorAll(
+      '.startup-loader, [role="presentation"] [class*="delayedBlossom-"]',
+    )).map(el => el.closest('[role="presentation"]') || el).find(el => {
+      if (!visible(el)) return false;
+      const bounds = el.getBoundingClientRect();
+      return bounds.width >= window.innerWidth * 0.85 && bounds.height >= window.innerHeight * 0.85;
+    });
+  }
+
+  function watchBlockingLoader() {
+    if (!window.CodexAndroid?.reportRendererStatus) return;
+    const loader = blockingLoader();
+    if (!loader) {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+      if (reportedLoader) window.CodexAndroid.reportRendererStatus('route-recovered');
+      reportedLoader = null;
+    } else if (loadingTimer === null && loader !== reportedLoader) {
+      loadingTimer = setTimeout(() => {
+        loadingTimer = null;
+        const current = blockingLoader();
+        if (!current || document.visibilityState === 'hidden') return;
+        reportedLoader = current;
+        window.CodexAndroid.reportRendererStatus('route-stalled');
+      }, 25000);
+    }
+  }
 
   function visible(el) {
     return el.getClientRects().length > 0 &&
@@ -52,6 +85,7 @@
 
   function reconcile() {
     frameRequest = 0;
+    watchBlockingLoader();
     const nextTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
     if (nextTheme !== theme && window.CodexAndroid?.setThemeColors) {
       theme = nextTheme;
@@ -160,6 +194,7 @@
     if (compact.addEventListener) compact.addEventListener('change', schedule);
     else compact.addListener(schedule);
     window.addEventListener('resize', schedule, { passive: true });
+    document.addEventListener('visibilitychange', schedule);
     window.visualViewport?.addEventListener('resize', schedule, { passive: true });
     reconcile();
   }

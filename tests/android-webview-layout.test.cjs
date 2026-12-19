@@ -123,6 +123,27 @@ test('first open works and Back dismisses a menu before closing the drawer', asy
   assert.equal(await page.evaluate(() => window.__codexHandleBack()), false);
 });
 
+test('a full-page route loader reports a stall and then recovery', async (t) => {
+  const page = await pageFor(t, false);
+  await page.clock.install();
+  await page.evaluate(() => {
+    window.rendererStatuses = [];
+    window.CodexAndroid = { reportRendererStatus: stage => rendererStatuses.push(stage) };
+    const loader = document.createElement('div');
+    loader.id = 'route-loader';
+    loader.setAttribute('role', 'presentation');
+    loader.style.cssText = 'position:fixed;inset:0';
+    loader.innerHTML = '<div class="delayedBlossom-fixture"></div>';
+    document.body.append(loader);
+  });
+  await page.clock.runFor(100);
+  await page.clock.fastForward(25000);
+  assert.deepEqual(await page.evaluate(() => rendererStatuses), ['route-stalled']);
+  await page.locator('#route-loader').evaluate(el => el.remove());
+  await page.clock.runFor(100);
+  assert.deepEqual(await page.evaluate(() => rendererStatuses), ['route-stalled', 'route-recovered']);
+});
+
 test('short viewport leaves send visible and wide layout keeps the native side column', async (t) => {
   const page = await pageFor(t, false);
   await page.locator('#input').focus();

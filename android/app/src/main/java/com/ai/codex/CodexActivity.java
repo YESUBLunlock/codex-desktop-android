@@ -53,6 +53,7 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
     private FrameLayout rootLayout;
     private WebView webView;
     private AlertDialog errorDialog;
+    private AlertDialog routeStallDialog;
 
     private static final long RENDERER_STARTUP_TIMEOUT_MS = 25000;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -373,10 +374,22 @@ public final class CodexActivity extends AppCompatActivity implements CodexNativ
                     case "shim": shimLoaded = true; break;
                     case "rpc": rendererRpcConnected = true; break;
                     case "backend": rendererBackendConnected = true; break;
+                    case "route-stalled":
+                        if (errorDialog == null || !errorDialog.isShowing()) {
+                            showRendererError("官方页面加载超时。可以重新加载，当前账户和本地会话会保留。");
+                            routeStallDialog = errorDialog;
+                        }
+                        break;
+                    case "route-recovered":
+                        if (routeStallDialog != null) routeStallDialog.dismiss();
+                        routeStallDialog = null;
+                        break;
                     case "ready":
                         pageReady = true;
                         mainHandler.removeCallbacks(startupDeadline);
-                        if (errorDialog != null && errorDialog.isShowing()) errorDialog.dismiss();
+                        if (errorDialog != null && errorDialog != routeStallDialog && errorDialog.isShowing()) {
+                            errorDialog.dismiss();
+                        }
                         break;
                     default: break;
                 }

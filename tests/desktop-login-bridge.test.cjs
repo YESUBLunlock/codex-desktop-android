@@ -155,6 +155,28 @@ test('a late renderer subscription receives the current app-server version and r
   ]);
 });
 
+test('a failed initial auth read is retried after the backend reconnects', async (t) => {
+  const { call, take, deliver } = startBridge(t);
+  await call('authSnapshots = []');
+  await call('authSubscription = account.subscribeAuthStatus(status => authSnapshots.push(status))');
+  const initial = await take('getAuthStatus');
+  deliver({ id: initial.id, error: { code: -32000, message: 'App-server unavailable' } });
+  deliver({ type: 'bridge_status', alive: false, initialized: false, reason: 'restart' });
+  deliver({ type: 'bridge_status', alive: true, initialized: true });
+  const retry = await take('getAuthStatus');
+  assert.equal(retry.params.includeToken, false);
+  deliver({ id: retry.id, result: { authMethod: 'chatgpt', requiresOpenaiAuth: true } });
+  for (let i = 0; i < 100; i++) {
+    const snapshots = JSON.parse(await call('JSON.stringify(authSnapshots)'));
+    if (snapshots.length) {
+      assert.deepEqual(snapshots, [{ authMethod: 'chatgpt', requiresOpenaiAuth: true }]);
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('Auth subscription did not recover after reconnect');
+});
+
 test('projectless workspace creation returns a waitable RPC and real split paths', async (t) => {
   const { call, take, deliver } = startBridge(t);
   const paths = call('renderer.services.projectlessThreads.createPaths({createSplitDirectories:true}).wait()');
